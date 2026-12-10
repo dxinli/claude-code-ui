@@ -25,7 +25,7 @@ Browser
         │ WS：terminal bytes；events
         ▼
 Daemon（上游 Node/TS + 新模块）
-  ├── TuiSessionManager ── tmux (-L ccui) ── claude TUI
+  ├── TuiSessionManager ── tmux (<stateDir>/tmux.sock) ── claude TUI
   │     ├── Attach PTY（每 Session 一个）
   │     ├── pipe-pane → FIFO → RingBuffer → WS
   │     └── capture-pane → reconcile / replay
@@ -77,7 +77,7 @@ claudeSessionId: string;  // 两种模式都有
 
 // daemon → client
 { type: "tui.attach.result", sessionId, terminalId, scrollback: string }
-{ type: "tui.state", sessionId, state: "running"|"attached"|"needs_input"|"exited", activity?: string }
+{ type: "tui.state", sessionId, state: "running"|"needs_input"|"idle"|"exited", attached?: boolean, activity?: string }
 { type: "permission", sessionId, card: PermissionCard }
 { type: "permission.resolved", sessionId, cardId, decision: "allow"|"deny"|"timeout" }
 { type: "transcript.changed", sessionId }
@@ -93,16 +93,16 @@ claudeSessionId: string;  // 两种模式都有
 ## 5. 生命周期
 
 ```text
-create → running → attached → running
-   │         │          │
-   │         │          └─ 最后一个 detach
-   │         └─ 首次 attach
-   └─ claude 退出 → exited → restart/resume → running
+create → running ⇄ needs_input → idle
+              │                        │
+              │（attached 徽标：有订阅者时不改变基态）
+              └─ claude 退出 → exited → restart/resume → running
 ```
 
-- **状态推导**：进程死 → `exited`；订阅者 > 0 → `attached`；否则 `running`。
+- **状态推导**：基态由 hooks + 进程推导——`SessionStart`/新一轮 → `running`；`PermissionRequest` → `needs_input`；`Stop`/`SubagentStop` → `idle`；进程死 → `exited`。`attached`（订阅者 > 0）只叠加徽标，不改变基态。`exited` 以 `SessionEnd` hook 为主信号（立即置位并记退出码），500ms 轮询为无 hook 数据时的安全网；状态机幂等。
+- **`/clear` 漂移**：TUI 内执行 `/clear` 后 Claude Session ID 变更，metadata 过期。Transcript mtime 变化或新文件出现时以 `claude-catalogue` 实况重对账 metadata；重启时强制以 transcript 现状为准选 `--resume` 目标。
 - **退出**：`pane_dead` → `capture-pane -p -e` 回填 RingBuffer（若缓冲区不足）→ 记录退出码 → 保留元数据。
-- **重启**：仅 `exited` 可重启；默认 `--resume <Claude Session ID>`；“新对话”换新 Claude Session ID；重启前杀掉残留 tmux。
+- **重启**：仅 `exited` 可重启；默认 `--resume <Claude Session ID>`（以对账后的实况为准，见上条）；“新对话”换新 Claude Session ID；重启前杀掉残留 tmux。服务重启不自动 resume 最后对话：对账完成即列在列表，用户手动 Attach。
 - **对账**（启动时）：
   - tmux 存活 → 重连 + `capture-pane` 回填；
   - tmux 已死 → `exited`；
@@ -117,7 +117,7 @@ create → running → attached → running
 1. 分配 Session ID、Claude Session ID。
 2. 写 metadata（0600）。
 3. 写 per-session settings（hooks）。
-4. `tmux -L ccui -f <conf> new-session -d -s ccui_<id> -c <cwd> -x 120 -y 36 '<cmd>'`。
+4. `tmux -S <stateDir>/tmux.sock -f <conf> new-session -d -s ccui_<id> -c <cwd> -x 120 -y 36 '<cmd>'`。
 5. 建 FIFO（0600），`pipe-pane -o 'exec cat > <fifo>'`。
 6. 启动 Attach PTY（最后一次 size），`attach-session`。
 7. 订阅者从 PTY/FIFO 读取；Web 端 `tui.attach` 拿 `terminalId`。
@@ -139,7 +139,7 @@ create → running → attached → running
 
 ## 7. tmux 契约
 
-Socket：`-L ccui`（可配置）。配置文件：`<configDir>/tmux.conf`。
+Socket：`<stateDir>/tmux.sock`（私有；惰性启动；daemon 退出不杀 tmux；对账只认注册表内的会话名）。配置文件：`<configDir>/tmux.conf`。
 
 Server options：
 
@@ -164,15 +164,15 @@ set -g window-size latest
 
 | 用途 | 命令 |
 |---|---|
-| 创建 | `tmux -L ccui -f <conf> new-session -d -s ccui_<id> -c <cwd> -x 120 -y 36 <cmd>` |
-| 存在 | `tmux -L ccui has-session -t ccui_<id>` |
-| 附着 | `tmux -L ccui attach-session -t ccui_<id>`（在 PTY 下） |
-| 管道 | `tmux -L ccui pipe-pane -t ccui_<id> -o 'exec cat > <fifo>'` |
-| 取消管道 | `tmux -L ccui pipe-pane -t ccui_<id>` |
-| 是否死亡 | `tmux -L ccui display-message -t ccui_<id> -p '#{window_width} #{window_height} #{pane_dead} #{pane_dead_status} #{pane_current_path}'` |
-| 列表 | `tmux -L ccui list-sessions -F '#{session_name}'` |
-| 截图 | `tmux -L ccui capture-pane -t ccui_<id> -p -e` |
-| 杀死 | `tmux -L ccui kill-session -t ccui_<id>` |
+| 创建 | `tmux -S <stateDir>/tmux.sock -f <conf> new-session -d -s ccui_<id> -c <cwd> -x 120 -y 36 <cmd>` |
+| 存在 | `tmux -S <stateDir>/tmux.sock has-session -t ccui_<id>` |
+| 附着 | `tmux -S <stateDir>/tmux.sock attach-session -t ccui_<id>`（在 PTY 下） |
+| 管道 | `tmux -S <stateDir>/tmux.sock pipe-pane -t ccui_<id> -o 'exec cat > <fifo>'` |
+| 取消管道 | `tmux -S <stateDir>/tmux.sock pipe-pane -t ccui_<id>` |
+| 是否死亡 | `tmux -S <stateDir>/tmux.sock display-message -t ccui_<id> -p '#{window_width} #{window_height} #{pane_dead} #{pane_dead_status} #{pane_current_path}'` |
+| 列表 | `tmux -S <stateDir>/tmux.sock list-sessions -F '#{session_name}'` |
+| 截图 | `tmux -S <stateDir>/tmux.sock capture-pane -t ccui_<id> -p -e` |
+| 杀死 | `tmux -S <stateDir>/tmux.sock kill-session -t ccui_<id>` |
 
 启动命令（参数必须正确引用）：
 
@@ -208,7 +208,7 @@ unset PATH; exec "$SHELL" -lic 'cd <cwd> && exec <claude> --session-id <ClaudeSe
 每个 TUI Session 生成 `<stateDir>/settings/<id>.json`，通过 `claude --settings <path>` 合并：
 
 - `SessionStart`、`PreToolUse`：**异步 command hook**（HTTP hook 不支持 SessionStart；且不能阻塞 TUI）。
-- `PermissionRequest`：HTTP hook，`timeout: 600`，等待网页审批或 TUI 自身处理。
+- `PermissionRequest`：HTTP hook，`timeout: 5`，卡片纯展示；让 claude 尽快自己弹窗（交互保真是核心价值）。网页审批留作开放问题 10/11。
 - `UserPromptSubmit`、`PostToolUse`、`PostToolUseFailure`、`Stop`、`SubagentStop`：HTTP hook，`timeout: 5`。
 - `SessionEnd`：HTTP hook，`timeout: 1`。
 - 端点：`POST /api/hooks/<sessionId>/<token>`，仅 loopback；token 权限 0600。
@@ -258,6 +258,9 @@ unset PATH; exec "$SHELL" -lic 'cd <cwd> && exec <claude> --session-id <ClaudeSe
 | PTY 写入 EAGAIN | 输入队列重试；超过上限返回 `input_backlog` |
 | 慢客户端 | 丢弃分块；下次 Replay 恢复 |
 | Resize 风暴 | 合并/节流（例如 50ms）；只保留最后一个 size |
+| 双 tab 同 Session 输入 | 后端照收（tmux 语义）；前端只从 focused tab 发送 |
+| 手机 tab 抢桌面尺寸 | Resize 只从 focused tab 发送；last-writer-wins + 50ms 节流 |
+| `/clear` 后 metadata 漂移 | 以 Transcript 实况重对账；重启以 transcript 为准选 resume 目标 |
 
 ## 13. 性能
 
@@ -294,6 +297,7 @@ unset PATH; exec "$SHELL" -lic 'cd <cwd> && exec <claude> --session-id <ClaudeSe
   - 其他尽量不动。
 - 每月 `git fetch upstream && git rebase upstream/main`；冲突优先保留上游，重新应用本地改动。
 - 本地文档不放进上游 `docs/site`；放 `docs/terminal-first/`。
+- TUI Session 的 cwd allowlist 限 Hub 本机；Side 上的目录在 UI 中禁用并说明（MVP Hub-only；Side 场景留 M5 后评估）。
 
 ## 17. 里程碑
 

@@ -107,6 +107,19 @@
 | 慢客户端 | 丢弃分块；Replay 恢复；其他客户端不受影响 |
 | Shell Terminal | 上游行为回归通过；与 TUI Session 不混淆 |
 
+## A7 多客户端与状态（手工）
+
+### 步骤
+
+1. 同一 Session 开两个 tab：都 Attached；在桌面 tab 发输入，手机 tab 输入不串字、不卡死。
+2. 桌面 tab 120×36 挂着；手机 tab 滚动页面，TUI 尺寸不变（Resize 只从 focused tab 发）。
+3. 一个 turn 结束且无订阅者：sidebar 显示 `idle`；Attach 后叠加 `attached` 徽标，基态仍 `idle`。
+4. 在 TUI 内执行 `/clear`，重启 daemon，Attach：resume 的是对账后的新 transcript（metadata 不指旧对话）。
+
+### 通过标准
+
+- 步骤 1–4 全部通过；`tui.state` 无独立的 `attached` 值（见 DESIGN §4.2）。
+
 ## 证据模板
 
 ```text

@@ -18,7 +18,7 @@
 ## 3. 用户与环境
 
 - 一名操作者；单机。
-- 主机：WSL2/Linux；Node 22+；tmux 可用；Claude Code 已登录。
+- 主机：WSL2/Linux（仅 Hub 本机）；Node 22+；tmux 可用；Claude Code 已登录。TUI Session 的 cwd 限本机；Side 上的目录不作为 TUI 的 cwd（见 R15）。
 - 客户端：Windows 浏览器、手机浏览器；经 Tailscale 访问。
 - 服务：本 fork 的 daemon（沿用上游 Node/TS），单进程。
 
@@ -111,15 +111,27 @@ token/cookie/Origin 校验；hook 端点仅 loopback；per-session token 0600；
 
 ### R13 标题、状态与注意力
 
-Session 标题来自 Transcript（首条人类 prompt 或上游规则）；状态来自 hooks + PTY 退出；sidebar 的 `running` / `needs_input` / `exited` 与上游语义一致。
-- 验收：A2。
-- 约束：C2、C5。
+Session 标题来自 Transcript（首条人类 prompt 或上游规则）；状态来自 hooks + PTY 退出。状态基态为 `running` / `needs_input` / `idle` / `exited`，与上游语义一致；`attached`（有订阅者）只叠加徽标，不改变基态。`exited` 由 `SessionEnd` hook 优先触发，500ms 轮询为安全网；状态机幂等。`needs_input → exited` 时对应的 Permission Card 一并关闭。
+- 验收：A2、A7。
+- 约束：C2、C5、C6。
 
 ### R14 图片与附件
 
 TUI 支持粘贴/拖拽图片；图片条从 Transcript 读取人类 prompt 中的图片；上传接口沿用上游。
 - 验收：A2。
 - 约束：C5、C9。
+
+### R15 统一会话列表与模式操作
+
+TUI Session 与 SDK Session 合并在同一列表展示；合并只在协议出口进行，上游 `listSessions()` 保持纯 SDK 语义。TUI 行不适用 idle close。Rewind、模型芯片、分享在 TUI 行隐藏；rename/close/restart 可用；删除 = 杀 tmux + 清 metadata，不动 Transcript（C5）。TUI 的 cwd allowlist 限 Hub 本机；Side 上的目录在 UI 中禁用并说明。
+- 验收：A4、A7。
+- 约束：C5、C10、C12。
+
+### R16 默认模式
+
+新建 Session 默认 TUI 模式；SDK 模式在新建对话框中显式选择；不做按目录记忆上次模式。
+- 验收：A1、A4。
+- 约束：C1、C13。
 
 ## 6. 质量属性
 
@@ -169,6 +181,7 @@ TUI 支持粘贴/拖拽图片；图片条从 Transcript 读取人类 prompt 中�
 | A4 | UI 一致与 rebase：P0/P1 + 上游测试 + rebase 演练 | 截图 diff + CI |
 | A5 | 安全：伪造 Origin/hook、路径穿越、命令注入 | 测试输出 + 评审 |
 | A6 | 失败模式与回归：tmux 缺失、FIFO 丢失、端口冲突、Shell Terminal | 故障注入记录 |
+| A7 | 多客户端与状态：双 tab 输入不串、手机不抢尺寸、idle 基态、/clear 后重启 resume 目标 | 录屏 + 手工清单 |
 
 详见 [ACCEPTANCE.md](ACCEPTANCE.md)。
 
@@ -178,7 +191,7 @@ TUI 支持粘贴/拖拽图片；图片条从 Transcript 读取人类 prompt 中�
 |---|---|---|
 | M0 | 单 Session、xterm、输入/Resize、Replay、`/shi` | A1 的最小路径 |
 | M1 | tmux 持久化、重连、服务重启对账 | Q5 |
-| M2 | Transcript 时间线/图片、Hooks 权限/活动 | A2 |
+| M2 | Transcript 时间线/图片、Hooks 权限/活动；TUI 内 `/clear` 后重启的 resume 目标对账 | A2、A7 |
 | M3 | 多 Session/tabs、手机按键栏、Shell Terminal 回归 | R12、Q4 |
 | M4 | 上游壳对齐（P0/P1） | A4 |
 | M5 | 性能/安全/运维硬化 | Q1/Q2/Q6 |
@@ -187,13 +200,11 @@ TUI 支持粘贴/拖拽图片；图片条从 Transcript 读取人类 prompt 中�
 
 ## 9. 开放问题
 
-1. TUI 模式是默认还是显式选择？建议默认 TUI，SDK 作为兼容模式。
-2. 多 Attach 的 size 策略：最新生效还是跟随主 tab？
-3. Session 标题来源：首条 prompt、Transcript 标题，还是上游规则？
-4. 服务重启后是否自动 resume 最后对话？
-5. Permission Card 在 TUI 模式下是否只读展示，还是允许网页审批？TUI 自己会弹权限，MVP 建议只读或隐藏。
-6. Model/Effort/Mode 芯片：隐藏，还是转发 `/model` 等 TUI 命令？
-7. 是否保留上游 composer？TUI 模式下应隐藏。
-8. Windows 原生是否永远 out of scope，还是后续用 WSL Side？
-9. Replay 只保留最近 1 MiB，还是按 Session 持久化更多？上游终端面板是 256 KiB，本 fork 需要单独定。
-10. 多个浏览器同时审批同一 PermissionRequest 时，谁生效？
+已结算（2026-12-11 盘问）：1 → 默认 TUI、SDK 显式选择（R16）；2 → focused tab 输入与 Resize，last-writer-wins + 50ms 节流（R15、A7）；4 → 服务重启不自动 resume，对账后列在列表、手动 Attach；5 → Permission Card MVP 只读、超时 5s，网页审批待实测再议（DESIGN §10）；8 → Hub-only，Side 与 Windows 原生留 M5 后评估；9 → Replay 定 1 MiB 可配置（ADR-0007）。
+
+仍开放：
+
+1. Session 标题来源：首条 prompt、Transcript 标题，还是上游规则？
+6. Model/Effort/Mode 芯片 TUI 行已隐藏（R15）；是否转发 `/model` 等 TUI 命令留待实测。
+10. Permission Card 网页审批的触发条件：TUI 弹窗在手机端难操作时再议。
+11. PermissionRequest 网页审批（若启用）时多个浏览器同时审批的生效规则。

@@ -21,7 +21,7 @@
 | **Interactive Command** | 只在 TUI 中提供的斜杠命令，例如 `/ship`、`/steward`；SDK 会话看不到。 | C1、R3 |
 | **RingBuffer** | 有界的 Live Output 环形缓冲；按换行/ESC 边界裁剪，供 Replay。 | C7、DESIGN §8 |
 | **Backpressure** | 慢客户端/慢 PTY 时的丢弃与重试策略；不得阻塞会话。 | C7、DESIGN §8 |
-| **Session State** | `running` / `attached` / `needs_input` / `exited`；由进程、订阅者、hooks 推导。 | R1、R13 |
+| **Session State** | 基态 `running` / `needs_input` / `idle` / `exited`；由进程与 hooks 推导。`attached`（有订阅者）是叠加的徽标，不参与状态机。 | R1、R13 |
 | **Working Directory** | Session 启动时的工作目录；必须在 allowlist roots 内。 | C9、R1 |
 | **Claude Session ID** | Claude Code 的会话 ID；用于 `--session-id` / `--resume`。 | R1、R6 |
 | **Session ID** | 本服务的稳定 Session 标识；用于 tmux 名 `ccui_<id>`、metadata、API。 | R1 |
