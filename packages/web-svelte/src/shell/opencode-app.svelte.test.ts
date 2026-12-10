@@ -12,7 +12,7 @@ window.matchMedia = ((query: string) => ({ matches: /min-width: (\d+)px/.test(qu
 
 const CLAUDE = "11111111-2222-3333-4444-555555555555";
 const OC = "ses_0123456789abcdefghijklmnop";
-const item = (id: string, engine: "claude" | "opencode"): SessionListItem => ({ id, cwd: "/p/demo", state: "idle", model: "default", permissionMode: "default", effort: "default", permissionModes: ["default"], title: engine === "opencode" ? "OpenCode chat" : "Claude chat", lastActivity: 0, archived: false, transcript: true, engine, capabilities: engine === "opencode" ? OPENCODE_CAPABILITIES : ALL_CAPABILITIES });
+const item = (id: string, engine: "claude" | "opencode"): SessionListItem => ({ id, cwd: "/p/demo", state: "idle", model: "default", permissionMode: "default", effort: "default", mode: "sdk", permissionModes: ["default"], title: engine === "opencode" ? "OpenCode chat" : "Claude chat", lastActivity: 0, archived: false, transcript: true, engine, capabilities: engine === "opencode" ? OPENCODE_CAPABILITIES : ALL_CAPABILITIES });
 const oc = (modes: string[]) => ({ engine: "opencode", capabilities: OPENCODE_CAPABILITIES, permissionModes: modes });
 const claude = { engine: "claude", capabilities: ALL_CAPABILITIES, permissionModes: ["default"] };
 let list: Record<string, unknown> = {};

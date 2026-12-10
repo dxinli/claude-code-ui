@@ -67,7 +67,7 @@ async function render(text: string, images: string[] = []) {
   const props: ComponentProps<typeof SessionPane> = {
     scrollKey: 0,
     onInserted: noop,
-    session: { id: "s1", cwd: "/tmp", state: "idle", model: "default", permissionMode: "default", effort: "default", permissionModes: ["default"] },
+    session: { id: "s1", cwd: "/tmp", state: "idle", model: "default", permissionMode: "default", effort: "default", mode: "sdk", permissionModes: ["default"] },
     view: user(text, images),
     models: [],
     onModel: noop,

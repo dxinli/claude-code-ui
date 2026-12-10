@@ -6,7 +6,7 @@ import { confirmNames, groupEntries, groupSessions, idleTargets, workerCounts, w
 
 const NOW = 1_000_000_000_000;
 const DAY = 86_400_000;
-const s = (id: string, o: Partial<SessionListItem> = {}): SessionListItem => ({ id, cwd: "/p", title: id, state: "idle", model: "m", permissionMode: "default", effort: "default", permissionModes: [], lastActivity: NOW - 40 * DAY, archived: false, transcript: true, ...o });
+const s = (id: string, o: Partial<SessionListItem> = {}): SessionListItem => ({ id, cwd: "/p", title: id, state: "idle", model: "m", permissionMode: "default", effort: "default", mode: "sdk", permissionModes: [], lastActivity: NOW - 40 * DAY, archived: false, transcript: true, ...o });
 const st = (x: SessionListItem): SessionState => x.state;
 
 describe("workerCounts", () => {

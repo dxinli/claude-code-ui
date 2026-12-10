@@ -50,6 +50,9 @@ export function createConn(app: App): ConnSlice {
   let sides = $state.raw<ListResult["sides"]>();
   let docker = $state.raw<ListResult["docker"]>();
   let ssh = $state.raw<ListResult["ssh"]>();
+  /** TUI Session state per session id (fed by the tui.state broadcasts; SDK sessions never appear here).
+   * Not $state.raw: the onTui handler writes this map in place, so it must be a deep proxy (M0 reads it). */
+  let tuiStates = $state<Record<string, { state: "running" | "needs_input" | "idle" | "exited"; attached?: boolean; activity?: string }>>({});
   let cwdSides = $state.raw<Record<string, string>>({});
   let origins = $state.raw<Record<string, string>>({});
   let worktrees = $state.raw<Record<string, Worktree[]>>({});
@@ -308,6 +311,10 @@ export function createConn(app: App): ConnSlice {
         }
       },
       onStatus: (s) => (status = s),
+      // TUI Session broadcasts (ticket #4 wire surface): state only for now; M0's TUI pane reads tuiStates.
+      onTui: (m) => {
+        if (m.type === "tui.state") tuiStates[m.sessionId] = { state: m.state, attached: m.attached, activity: m.activity };
+      },
     });
     client = c;
     // Picks up sessions started in the terminal CLI meanwhile.
@@ -357,6 +364,9 @@ export function createConn(app: App): ConnSlice {
     },
     get synced() {
       return synced;
+    },
+    get tuiStates() {
+      return tuiStates;
     },
     get infos() {
       return infos;

@@ -25,7 +25,7 @@ afterEach(() => act(() => root.render(null)));
 
 const render = (v: SessionView) =>
   act(async () =>
-    root.render(SessionPane, { scrollKey: 0, onInserted: noop, connected: true, session: { id: "s1", cwd: "/tmp", state: "idle", model: "default", permissionMode: "default", effort: "default", permissionModes: [] }, view: v, models: [], onModel: noop, onMode: noop, onEffort: noop, onUpload: async () => "", onPrompt: async () => {}, onSearch: async () => [], onInterrupt: noop, onRewindPreview: async () => ({ filesChanged: [], insertions: 0, deletions: 0, conversation: false }), onRewind: async () => {}, onRespond: noop, onAnswer: noop }),
+    root.render(SessionPane, { scrollKey: 0, onInserted: noop, connected: true, session: { id: "s1", cwd: "/tmp", state: "idle", model: "default", permissionMode: "default", effort: "default", mode: "sdk", permissionModes: [] }, view: v, models: [], onModel: noop, onMode: noop, onEffort: noop, onUpload: async () => "", onPrompt: async () => {}, onSearch: async () => [], onInterrupt: noop, onRewindPreview: async () => ({ filesChanged: [], insertions: 0, deletions: 0, conversation: false }), onRewind: async () => {}, onRespond: noop, onAnswer: noop }),
   );
 
 const turnResult = (id = "r1"): Part => ({ type: "turn_result", id, durationMs: 1000, usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreationTokens: 0 }, isError: false });

@@ -108,6 +108,10 @@ export type SessionInfo = {
   model: string;
   permissionMode: PermissionMode;
   effort: Effort;
+  /** The session's mode (ADR-0006): "sdk" = the upstream Claude Agent SDK session timeline; "tui" = tmux + PTY + xterm (the TUI Session mode). SDK sessions never send another value. */
+  mode: "sdk" | "tui";
+  /** TUI mode only: the id of the Attach PTY a client Attachs to ("": none attached yet). */
+  terminalId?: string;
   /** The primary agent prompts run as (Engines with `agents`); absent for Claude. */
   agent?: string;
   permissionModes: PermissionMode[];
@@ -409,6 +413,21 @@ export type ClientMessage = { reqId: string; side?: string } & (
   | { type: "terminal.resize"; terminalId: string; cols: number; rows: number }
   /** Kills the shell. */
   | { type: "terminal.close"; terminalId: string }
+  /** TUI Session mode (docs/terminal-first DESIGN §4): creates a tmux-hosted Claude Code TUI session in `cwd` (an allowlisted
+   * root, Hub machine only). `name`: the session's label; `resume`: "new" (a fresh Claude Session ID) or "last" (resume the
+   * last one in that cwd). The daemon allocates a Session ID and tmux session `ccui_<id>`, starts `claude` in it, and replies
+   * TuiCreateResult (with `terminalId` once Attached). Errors: `tmux_missing` (tmux is not installed), `port_in_use` (its tmux
+   * socket is taken), `cwd_not_allowed` (outside the roots or gone), `session_not_found` (a `resume` named no session),
+   * `already_attached`, `resize_invalid`, `pty_write_failed`, `input_backlog`. `not_implemented`: the M0 runtime is not in
+   * place yet, so creation is refused (the ticket #4 seam; M0 replaces it). */
+  | { type: "tui.create"; name: string; cwd: string; resume?: "new" | "last" }
+  /** Attachs this connection to the TUI session's Attach PTY (DESIGN §6.2): the daemon registers a listener and snapshots the
+   * RingBuffer under one lock, then replies TuiAttachResult (`scrollback`, then streamed `terminal.output` frames as base64).
+   * Attaching again replaces this connection's listener. Errors: `session_not_found`, `already_attached`, `tmux_missing`. */
+  | { type: "tui.attach"; sessionId: string }
+  /** Stops streaming that TUI session to this connection; the session keeps running in tmux (DESIGN §6.2, C3). Reply `{}`;
+   * `session_not_found` when no such session. */
+  | { type: "tui.detach"; sessionId: string }
   /**
    * Status bar: branch and diff size of `cwd` (a session's cwd, inside the roots).
    * `exact` (every git.* message below and `fs.media` / `media.read` with `hash`): refused with `not_git` "Not a repository top" unless `cwd` is its repository's top (an uninitialised submodule folder would answer for the superproject).
@@ -666,6 +685,23 @@ export type ServerMessage =
   | { type: "terminal.output"; terminalId: string; data: string }
   /** The terminal's shell exited (or it was closed); sent to every attached connection. The terminal is gone. */
   | { type: "terminal.exit"; terminalId: string; exitCode: number }
+  /** The reply of tui.attach: `scrollback` is the newest RingBuffer snapshot as base64 (raw PTY bytes are not UTF-8-safe, so TUI
+   * output is base64, unlike the Shell Terminal's UTF-8 strings), then this connection's live `terminal.output` frames stream as
+   * they arrive. `terminalId` is the Attach PTY id for `terminal.input` / `terminal.resize`. */
+  | { type: "tui.attach.result"; reqId: string; sessionId: string; terminalId: string; scrollback: string }
+  /** The TUI session's state (R13): `state` is the base state derived from hooks and process liveness, `running` / `needs_input` /
+   * `idle` / `exited`; `attached`: this session has subscribers now (an overlay badge only, never the base state);
+   * `activity`: the latest hook event summary, when known. Sent on state transitions and on attach. */
+  | { type: "tui.state"; sessionId: string; state: "running" | "needs_input" | "idle" | "exited"; attached?: boolean; activity?: string }
+  /** A Permission Card from the PermissionRequest hook (DESIGN section 10.1, the M2 semantic side channel): the TUI shows its own
+   * dialog; this card is read-only display. `permission.resolved` follows with the outcome. */
+  | { type: "permission"; sessionId: string; card: PermissionCard }
+  /** The outcome of one permission request: `decision` "allow" (the TUI allowed it) or "deny"; "timeout" when nothing answered in
+   * time. Closes the matching `permission` card. */
+  | { type: "permission.resolved"; sessionId: string; cardId: string; decision: "allow" | "deny" | "timeout" }
+  /** The session's Transcript file changed on disk (mtime or a new file): a client showing a transcript timeline refetches it
+   * (DESIGN section 9). TUI semantics come only from the Transcript, never from the screen (C2). */
+  | { type: "transcript.changed"; sessionId: string }
   /** To every connection when OpenCode read a changed provider set (after a login or logout): its model list is stale. */
   | { type: "opencode.providersChanged" }
   /** To every connection of this daemon after `settings.set`. */
@@ -970,6 +1006,30 @@ export type TerminalCreateResult = { terminal: TerminalInfo };
 export type TerminalListResult = { terminals: TerminalInfo[] };
 /** `buffer`: the last output (capped), to replay into a fresh view. */
 export type TerminalAttachResult = { buffer: string };
+
+/** tui.create: the session as created (SessionInfo with `mode: "tui"`, DESIGN section 4.1); `terminalId`: the Attach PTY once
+ * Attached, absent until then. Errors: `tmux_missing`, `port_in_use`, `cwd_not_allowed`, `session_not_found`, `already_attached`,
+ * `resize_invalid`, `pty_write_failed`, `input_backlog` (see the tui.create comment). */
+export type TuiCreateResult = { session: SessionInfo & { mode: "tui"; terminalId?: string } };
+/** tui.attach: `sessionId` as sent, `terminalId` for input/resize, `scrollback`: base64 RingBuffer snapshot (see the
+ * tui.attach.result comment). Errors: `session_not_found`, `already_attached`, `tmux_missing`. */
+export type TuiAttachResult = { sessionId: string; terminalId: string; scrollback: string };
+
+/** One permission request as the TUI permission flow presents it (DESIGN section 10.1). M2 fills the hook-derived fields;
+ * shown read-only while the TUI handles the dialog itself. */
+export type PermissionCard = {
+  /** Card id (matches `permission.resolved.cardId`). */
+  cardId: string;
+  /** The tool asking permission, e.g. "Bash". */
+  tool: string;
+  /** Human summary of the request (the tool input as one line). */
+  summary: string;
+};
+
+/** TUI limits (DESIGN section 4.2 and ADR-0007): one `terminal.output`-style frame holds at most this many base64 bytes; one
+ * `terminal.input` frame at most MAX_TERMINAL_INPUT_BYTES; the RingBuffer replay window is TUI_RING_BUFFER_BYTES. */
+export const MAX_TUI_FRAME_BYTES = 256 * 1024;
+export const TUI_RING_BUFFER_BYTES = 1024 * 1024;
 
 /** Larger `terminal.input` data (UTF-8 bytes) is refused (`too_large`); the panel sends a big paste in parts. */
 export const MAX_TERMINAL_INPUT_BYTES = 64 * 1024;

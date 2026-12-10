@@ -45,7 +45,7 @@ function fake(ctx: CatalogueContext, o: { name: EngineName; id: RegExp; scope: "
     list: async (l) => {
       calls.push(`list ${l.folders?.join(",") ?? "-"}`);
       const { links } = l.read();
-      const items = o.stored.map((id) => ({ id, cwd: root, state: "closed" as const, model: "default", permissionMode: "default" as const, effort: "default" as const, permissionModes: ["default" as const], capabilities: ALL_CAPABILITIES, engine: o.name, title: `${o.name} ${id}`, lastActivity: 1, archived: false, transcript: true, live: false as const, ...links(id) }));
+      const items = o.stored.map((id) => ({ id, cwd: root, state: "closed" as const, model: "default", permissionMode: "default" as const, effort: "default" as const, mode: "sdk" as const, permissionModes: ["default" as const], capabilities: ALL_CAPABILITIES, engine: o.name, title: `${o.name} ${id}`, lastActivity: 1, archived: false, transcript: true, live: false as const, ...links(id) }));
       return { items, keep: (id) => o.stored.includes(id) };
     },
     restore: async (id) => (calls.push(`restore ${id}`), o.stored.includes(id) ? open(id) : undefined),

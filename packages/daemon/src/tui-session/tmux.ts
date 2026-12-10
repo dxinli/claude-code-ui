@@ -1,0 +1,135 @@
+// The tmux contract of the TUI Session mode (DESIGN section 7, ADR-0002): every command is an argv array (never a
+// string-concatenated command, C9); the runner it is handed to is injected so tests assert exact argv and stdout parsing
+// without spawning tmux (C11). Socket and config file come from the caller (<stateDir>/tmux.sock, <configDir>/tmux.conf).
+import { spawn } from "node:child_process";
+import { quote } from "./quote.ts";
+
+/** One tmux run: its exit status and captured output. */
+export type TmuxRun = { status: number; stdout: string; stderr: string };
+
+/** Runs one tmux command (argv). Injected in tests; the default spawns tmux detached (daemon exit must not kill it, C3). */
+export type TmuxRunner = (argv: string[]) => Promise<TmuxRun>;
+
+/** A tmux failure as the wire sees it: `code` is a wire error code (the tui.create comment lists them), `message` is for the user. */
+export type TmuxError = { code: string; message: string };
+
+export type TmuxAdapterOptions = {
+  /** The tmux server socket (<stateDir>/tmux.sock). */
+  socket: string;
+  /** Server config file (<configDir>/tmux.conf); passed with -f. */
+  configFile?: string;
+  /** The tmux binary; default "tmux" on PATH (C12: absent tmux is reported, not worked around). */
+  tmuxBin?: string;
+  /** Injected command runner (tests); default spawns tmux. */
+  run?: TmuxRunner;
+};
+
+/** The default runner: one detached tmux process; a missing binary reports status 127 like a shell would. */
+const spawnRunner: TmuxRunner = (argv) =>
+  new Promise((resolve) => {
+    const child = spawn(argv[0]!, argv.slice(1), { detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout?.setEncoding("utf8");
+    child.stderr?.setEncoding("utf8");
+    child.stdout?.on("data", (d) => (stdout += d));
+    child.stderr?.on("data", (d) => (stderr += d));
+    const done = (status: number) => {
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      resolve({ status, stdout, stderr });
+    };
+    child.on("error", (err) => done((err as NodeJS.ErrnoException).code === "ENOENT" ? 127 : 1));
+    child.on("close", (status) => done(status ?? 1));
+  });
+
+/** The adapter's methods (DESIGN section 7 command table + the missing probe). */
+export type TmuxAdapter = ReturnType<typeof createTmuxAdapter>;
+
+/** A failed tmux run as the wire code it maps to (DESIGN section 4.2): a taken socket is not a missing binary, a dead server
+ * answers like a gone session, anything else is a generic tmux failure. */
+const failOf = (run: TmuxRun): TmuxError => {
+  const text = `${run.stderr}\n${run.stdout}`.trim();
+  if (/already exists|already in use|address already in use|failed to connect to server/i.test(text)) return { code: "port_in_use", message: text || "tmux socket is taken" };
+  if (/no server running|can't find session|unknown session|can't find pane|no such session/i.test(text)) return { code: "session_not_found", message: text || "no such tmux session" };
+  return { code: "tmux_failed", message: text || `tmux exited ${run.status}` };
+};
+
+/** One entry of the DESIGN section 7 command table. */
+export function createTmuxAdapter(o: TmuxAdapterOptions) {
+  const bin = o.tmuxBin ?? "tmux";
+  const run = o.run ?? spawnRunner;
+  /** Every command addresses this daemon's server: socket, then config file. */
+  const base = () => [bin, "-S", o.socket, ...(o.configFile ? ["-f", o.configFile] : [])];
+  /** Runs one command word; a failed tmux run is a typed TmuxError, never a raw throw (handlers answer via r.fail). */
+  const exec = async (words: string[]): Promise<string> => {
+    const res = await run([...base(), ...words]);
+    if (res.status !== 0) throw failOf(res);
+    return res.stdout;
+  };
+
+  return {
+    /** tmux is installed and runnable (the server itself starts lazily with the first session, ADR-0002). */
+    async missing(): Promise<boolean> {
+      try {
+        const res = await run([bin, "-V"]);
+        return res.status === 127 || /enoent/i.test(`${res.stderr}`);
+      } catch {
+        return true;
+      }
+    },
+    /** DESIGN section 6.1: a detached tmux session `name` in `cwd` at `cols` x `rows` running `command`. */
+    async newSession(name: string, cwd: string, cols: number, rows: number, command: string): Promise<void> {
+      await exec(["new-session", "-d", "-s", name, "-c", cwd, "-x", String(cols), "-y", String(rows), command]);
+    },
+    /** False when the session is gone (has-session exits 1); any other failure is rethrown as its wire code. */
+    async hasSession(name: string): Promise<boolean> {
+      try {
+        await exec(["has-session", "-t", name]);
+        return true;
+      } catch (e) {
+        if ((e as TmuxError).code === "session_not_found") return false;
+        throw e;
+      }
+    },
+    /** Under the Attach PTY (DESIGN section 6.2): the adapter builds the argv, M0 owns the PTY. */
+    attachSession(name: string): string[] {
+      return ["attach-session", "-t", name];
+    },
+    /** pipe-pane into the FIFO, then RingBuffer (DESIGN section 6.1). */
+    pipePane(name: string, fifo: string): string[] {
+      return ["pipe-pane", "-t", name, "-o", `exec cat > ${quote(fifo)}`];
+    },
+    async unpipePane(name: string): Promise<void> {
+      await exec(["pipe-pane", "-t", name]);
+    },
+    /** One display-message read (DESIGN section 6.3): width, height, dead, exit status, cwd (the cwd may contain spaces). */
+    async inspect(name: string): Promise<{ width: number; height: number; dead: boolean; deadStatus: string; cwd: string }> {
+      const tpl = "#{window_width} #{window_height} #{pane_dead} #{pane_dead_status} #{pane_current_path}";
+      const out = await exec(["display-message", "-t", name, "-p", tpl]);
+      const parts = out.trim().split(" ");
+      if (parts.length < 5) throw { code: "tmux_failed", message: `unexpected tmux output: ${out.trim()}` } as TmuxError;
+      return { width: Number(parts[0]), height: Number(parts[1]), dead: parts[2] === "true", deadStatus: parts[3]!, cwd: parts.slice(4).join(" ") };
+    },
+    /** The registry's session names (startup reconcile, ADR-0002): one per line. */
+    async listSessions(): Promise<string[]> {
+      return (await exec(["list-sessions", "-F", "#{session_name}"])).split("\n").map((l) => l.trim()).filter(Boolean);
+    },
+    /** Replay backfill when the RingBuffer is short (DESIGN section 6.3), escape sequences as the pane holds them. */
+    async capturePane(name: string): Promise<string> {
+      return exec(["capture-pane", "-t", name, "-p", "-e"]);
+    },
+    async killSession(name: string): Promise<void> {
+      await exec(["kill-session", "-t", name]);
+    },
+  };
+}
+
+/** DESIGN section 7 start command: the login shell in `cwd` running `claude` with a fresh or resumed Claude Session ID;
+ * every interpolated value goes through quote() (C9). `resume: "last"` resumes that Claude Session ID instead of a new one.
+ * The inner script is built first and quoted exactly once as the `-c` argument: quote() of a value inside single quotes
+ * cannot nest (a `'` closes the quoting), so the values are quoted inside the script and the script itself is quoted. */
+export const startCommand = ({ cwd, claudeBin, sessionId, resume }: { cwd: string; claudeBin: string; sessionId: string; resume?: "new" | "last" }): string => {
+  const script = `cd ${quote(cwd)} && exec ${quote(claudeBin)} ${resume === "last" ? `--resume ${quote(sessionId)}` : `--session-id ${quote(sessionId)}`}`;
+  return `unset PATH; exec "$SHELL" -lic ${quote(script)}`;
+};

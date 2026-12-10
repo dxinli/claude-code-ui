@@ -25,6 +25,7 @@ import type { FsOpsContext } from "./fs-ops.ts";
 import type { createUploads } from "./uploads.ts";
 import type { FirstSend } from "./first-send.ts";
 import type { createTerminals } from "./terminals.ts";
+import type { createTuiManager } from "./tui-session/manager.ts";
 import type { createConfig } from "./config.ts";
 import type { createPlugins } from "./plugins.ts";
 import type { createListVersions } from "./list-versions.ts";
@@ -86,6 +87,8 @@ export type DaemonContext = {
   /** Draft and `once` keys of a first send, for an idempotent retry (first-send.ts). */
   firstSend: FirstSend;
   terminals: ReturnType<typeof createTerminals>;
+  /** The TUI Session manager (tmux adapter, registry, wire codes); M0 adds the runtime. */
+  tui: ReturnType<typeof createTuiManager>;
   config: ReturnType<typeof createConfig>;
   plugins: ReturnType<typeof createPlugins>;
   /** Slash commands per cwd; cleared when the configuration changes. */

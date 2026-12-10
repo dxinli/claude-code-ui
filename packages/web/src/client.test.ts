@@ -67,6 +67,47 @@ describe("connect", () => {
     c.close();
   });
 
+  it("routes a tui.state frame to the onTui connect option (not only to client.onTui listeners)", async () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const got: { state: string; attached?: boolean }[] = [];
+    let opens = 0;
+    const c = connect({ url, token: "t", onEvent: () => {}, onOpen: () => opens++, onTui: (m) => (m.type === "tui.state" && got.push({ state: m.state, attached: m.attached })) });
+    await until(() => opens === 1);
+    for (const s of wss.clients) s.send(JSON.stringify({ type: "tui.state", sessionId: "t9", state: "exited", attached: true }));
+    await until(() => got.length === 1);
+    expect(got).toEqual([{ state: "exited", attached: true }]);
+    expect(err).not.toHaveBeenCalled();
+    c.close();
+    err.mockRestore();
+  });
+
+  it("routes the TUI broadcasts (tui.state, permission, permission.resolved, transcript.changed) to onTui, not to the daemon-error log", async () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const got: string[] = [];
+    let opens = 0;
+    const c = connect({ url, token: "t", onEvent: () => {}, onOpen: () => opens++ });
+    c.onTui((m) => got.push(m.type));
+    await until(() => opens === 1);
+    for (const s of wss.clients)
+      s.on("message", (d) => {
+        // The TUI broadcasts, then the reply of the ping that triggered them.
+        [
+          { type: "tui.state", sessionId: "t1", state: "running", attached: true, activity: "SessionStart" },
+          { type: "permission", sessionId: "t1", card: { cardId: "c1", tool: "Bash", summary: "ls" } },
+          { type: "permission.resolved", sessionId: "t1", cardId: "c1", decision: "allow" },
+          { type: "transcript.changed", sessionId: "t1" },
+        ].forEach((m) => s.send(JSON.stringify(m)));
+        s.send(JSON.stringify({ type: "reply", reqId: JSON.parse(String(d)).reqId, result: {} }));
+      });
+    const done = c.request({ type: "ping" });
+    await until(() => got.length === 4);
+    expect(got).toEqual(["tui.state", "permission", "permission.resolved", "transcript.changed"]);
+    expect(err).not.toHaveBeenCalled();
+    await done;
+    err.mockRestore();
+    c.close();
+  });
+
   it("onOpen waits for daemon_hello and gets it, once per connection", async () => {
     const hellos: unknown[] = [];
     const c = connect({ url, token: "t", onEvent: () => {}, onOpen: (h) => hellos.push(h) });

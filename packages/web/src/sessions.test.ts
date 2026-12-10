@@ -13,6 +13,7 @@ const item = (id: string, cwd: string, lastActivity: number, title = id, archive
   model: "default",
   permissionMode: "default",
   effort: "default",
+  mode: "sdk",
   permissionModes: [],
   title,
   lastActivity,

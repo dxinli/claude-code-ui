@@ -20,7 +20,7 @@ window.matchMedia = ((query: string) => ({
 })) as never;
 
 const ID = "11111111-2222-3333-4444-555555555555";
-const session: SessionListItem = { id: ID, cwd: "/p/demo", state: "idle", model: "default", permissionMode: "default", effort: "default", permissionModes: ["default"], title: "Demo", lastActivity: 0, archived: false, transcript: true };
+const session: SessionListItem = { id: ID, cwd: "/p/demo", state: "idle", model: "default", permissionMode: "default", effort: "default", mode: "sdk", permissionModes: ["default"], title: "Demo", lastActivity: 0, archived: false, transcript: true };
 const replies: Record<string, unknown> = {};
 let emit: (e: unknown) => void = () => {};
 const reset = () => {

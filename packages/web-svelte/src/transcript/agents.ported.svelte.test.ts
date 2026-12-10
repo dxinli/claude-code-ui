@@ -18,7 +18,7 @@ window.matchMedia = ((query: string) => ({
 })) as never;
 
 const ID = "11111111-2222-3333-4444-555555555555";
-const session: SessionListItem = { id: ID, cwd: "/p/demo", state: "running", model: "default", permissionMode: "default", effort: "default", permissionModes: ["default"], title: "Demo", lastActivity: 0, archived: false, transcript: true };
+const session: SessionListItem = { id: ID, cwd: "/p/demo", state: "running", model: "default", permissionMode: "default", effort: "default", mode: "sdk", permissionModes: ["default"], title: "Demo", lastActivity: 0, archived: false, transcript: true };
 const W1 = "22222222-2222-3333-4444-555555555551";
 const W2 = "22222222-2222-3333-4444-555555555552";
 const W3 = "22222222-2222-3333-4444-555555555553";
