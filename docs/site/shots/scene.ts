@@ -39,11 +39,11 @@ export type Scene = {
 export function subscribeReply({ info, parts }: SceneSession): SubscribeResult {
   const ev = (part: Part, i: number): Event => ({ type: "event", sessionId: info.id, seq: i + 1, part });
   const events = parts.map(ev);
-  const { id, cwd, state, model, permissionMode, effort, permissionModes } = info;
+  const { id, cwd, state, model, permissionMode, effort, mode, permissionModes } = info;
   return {
     logEpoch: "scene",
     seq: events.length,
-    session: { id, cwd, state, model, permissionMode, effort, permissionModes },
+    session: { id, cwd, state, model, permissionMode, effort, mode: mode ?? "sdk", permissionModes },
     title: info.title,
     snapshot: {
       heads: events.filter((e) => TIMELINE_EXCLUDED.has(e.part.type)),

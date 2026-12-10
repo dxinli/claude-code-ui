@@ -79,6 +79,8 @@ export function connect(opts: {
   const fsListeners = new Set<(m: FsChanged) => void>();
   const terminalListeners = new Set<(m: TerminalMessage) => void>();
   const tuiListeners = new Set<(m: TuiMessage) => void>();
+  // The connect option subscribes like client.onTui() does; without this a tui.state frame reaches nobody.
+  if (opts.onTui) tuiListeners.add(opts.onTui);
   const streams = new Map<string, (m: StreamMessage) => void>();
   const pending = new Map<string, { resolve: (r: unknown) => void; reject: (e: Error) => void }>();
   let ws: WebSocket | undefined;

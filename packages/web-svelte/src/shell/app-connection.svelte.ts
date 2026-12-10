@@ -50,8 +50,9 @@ export function createConn(app: App): ConnSlice {
   let sides = $state.raw<ListResult["sides"]>();
   let docker = $state.raw<ListResult["docker"]>();
   let ssh = $state.raw<ListResult["ssh"]>();
-  /** TUI Session state per session id (fed by the tui.state broadcasts; SDK sessions never appear here). */
-  let tuiStates = $state.raw<Record<string, { state: "running" | "needs_input" | "idle" | "exited"; attached?: boolean; activity?: string }>>({});
+  /** TUI Session state per session id (fed by the tui.state broadcasts; SDK sessions never appear here).
+   * Not $state.raw: the onTui handler writes this map in place, so it must be a deep proxy (M0 reads it). */
+  let tuiStates = $state<Record<string, { state: "running" | "needs_input" | "idle" | "exited"; attached?: boolean; activity?: string }>>({});
   let cwdSides = $state.raw<Record<string, string>>({});
   let origins = $state.raw<Record<string, string>>({});
   let worktrees = $state.raw<Record<string, Worktree[]>>({});
