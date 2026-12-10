@@ -61,7 +61,7 @@ it("Expand on a chip of the prompt box replaces its token with the pasted text a
   const { default: SessionPane } = await import("@/transcript/session-pane.svelte");
   const { emptySession } = await import("@web/store.ts");
   const noop = () => {};
-  root.render(SessionPane, { scrollKey: 0, onInserted: noop, session: { id: "s1", cwd: "/tmp", state: "idle", model: "default", permissionMode: "default", effort: "default", permissionModes: ["default"] }, view: emptySession(), models: [], onModel: noop, onMode: noop, onEffort: noop, onUpload: async () => "/tmp/u/x.txt", onPrompt: async () => {}, onSearch: async () => [], onInterrupt: noop, onRewindPreview: async () => ({ filesChanged: [], insertions: 0, deletions: 0, conversation: false }), onRewind: async () => {}, onRespond: noop, onAnswer: noop, connected: true }); await settle();
+  root.render(SessionPane, { scrollKey: 0, onInserted: noop, session: { id: "s1", cwd: "/tmp", state: "idle", model: "default", permissionMode: "default", effort: "default", mode: "sdk", permissionModes: ["default"] }, view: emptySession(), models: [], onModel: noop, onMode: noop, onEffort: noop, onUpload: async () => "/tmp/u/x.txt", onPrompt: async () => {}, onSearch: async () => [], onInterrupt: noop, onRewindPreview: async () => ({ filesChanged: [], insertions: 0, deletions: 0, conversation: false }), onRewind: async () => {}, onRespond: noop, onAnswer: noop, connected: true }); await settle();
   const box = el.querySelector("textarea")!;
   const e = new Event("paste", { bubbles: true, cancelable: true });
   Object.defineProperty(e, "clipboardData", { value: { files: [], getData: () => body } });

@@ -30,7 +30,7 @@ const render = (v: SessionView) => {
   if (!setting) stopSetting = $effect.root(() => void (setting = signalOnly()));
   return act(async () =>
     root.render(SessionPane, {
-      scrollKey: 0, onInserted: noop, connected: true, session: { id: "s1", cwd: "/tmp", state: "idle", model: "default", permissionMode: "default", effort: "default", permissionModes: [] }, view: v, models: [], onModel: noop, onMode: noop, onEffort: noop, onUpload: async () => "", onPrompt: async () => {}, onSearch: async () => [], onInterrupt: noop, onRewindPreview: async () => ({ filesChanged: [], insertions: 0, deletions: 0, conversation: false }), onRewind: async () => {}, onRespond: noop, onAnswer: noop,
+      scrollKey: 0, onInserted: noop, connected: true, session: { id: "s1", cwd: "/tmp", state: "idle", model: "default", permissionMode: "default", effort: "default", mode: "sdk", permissionModes: [] }, view: v, models: [], onModel: noop, onMode: noop, onEffort: noop, onUpload: async () => "", onPrompt: async () => {}, onSearch: async () => [], onInterrupt: noop, onRewindPreview: async () => ({ filesChanged: [], insertions: 0, deletions: 0, conversation: false }), onRewind: async () => {}, onRespond: noop, onAnswer: noop,
       get signalOnly() {
         return setting!.current;
       },

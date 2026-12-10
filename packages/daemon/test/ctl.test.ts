@@ -206,7 +206,7 @@ describe("client against a real daemon", () => {
 });
 
 describe("workers grouping", () => {
-  const item = (o: Partial<SessionListItem>): SessionListItem => ({ id: "i", cwd: "/p", state: "idle", model: "m", permissionMode: "default", effort: "high", permissionModes: [], title: "t", lastActivity: 0, archived: false, transcript: true, ...o });
+  const item = (o: Partial<SessionListItem>): SessionListItem => ({ id: "i", cwd: "/p", state: "idle", model: "m", permissionMode: "default", effort: "high", mode: "sdk", permissionModes: [], title: "t", lastActivity: 0, archived: false, transcript: true, ...o });
   const list: ListResult = {
     sessions: [item({ id: "c1", coordinator: true, title: "Coord" }), item({ id: "w1", coordinatorId: "c1", workerName: "fix-a", state: "running" }), item({ id: "w2", coordinatorId: "c1", workerName: "fix-b" }), item({ id: "x" })],
     projects: [],
@@ -227,7 +227,7 @@ describe("workers grouping", () => {
 });
 
 describe("workers grouping, worker tree", () => {
-  const item = (o: Partial<SessionListItem>): SessionListItem => ({ id: "i", cwd: "/p", state: "idle", model: "m", permissionMode: "default", effort: "high", permissionModes: [], title: "t", lastActivity: 0, archived: false, transcript: true, ...o });
+  const item = (o: Partial<SessionListItem>): SessionListItem => ({ id: "i", cwd: "/p", state: "idle", model: "m", permissionMode: "default", effort: "high", mode: "sdk", permissionModes: [], title: "t", lastActivity: 0, archived: false, transcript: true, ...o });
   const list: ListResult = {
     sessions: [
       item({ id: "w1", coordinatorId: "c1", workerName: "fix-a", coordinator: true, title: "Impl" }),

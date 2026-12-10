@@ -30,6 +30,7 @@ const mk = (i: number, project: number): SessionListItem => ({
   model: "default",
   permissionMode: "default",
   effort: "default",
+  mode: "sdk",
   permissionModes: ["default"],
   title: `Session ${i}`,
   lastActivity: 1_000 - i,

@@ -123,7 +123,7 @@ const defaults: ComponentProps<typeof SessionPane> = {
   scrollKey: 0,
   onInserted: noop,
   connected: true,
-  session: { id: "s1", cwd: "/tmp", state: "idle", model: "default", permissionMode: "default", effort: "default", permissionModes: [] },
+  session: { id: "s1", cwd: "/tmp", state: "idle", model: "default", permissionMode: "default", effort: "default", mode: "sdk", permissionModes: [] },
   view: emptySession(),
   models: [],
   onModel: noop,

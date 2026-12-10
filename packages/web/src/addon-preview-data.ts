@@ -9,7 +9,7 @@ const CWD = "/home/dev/acme-web";
 /** A view made of `parts` in order, as the daemon's events would build it. */
 export const viewOf = (parts: Part[], sessionId = "preview"): SessionView => parts.reduce((s, part, i) => applyEvent(s, { type: "event", sessionId, seq: i + 1, part }), emptySession());
 
-export const sessionInfo = (id: string, state: SessionState): SessionInfo => ({ id, cwd: CWD, state, model: "default", permissionMode: "default", effort: "default", permissionModes: ["default", "acceptEdits", "plan"] });
+export const sessionInfo = (id: string, state: SessionState): SessionInfo => ({ id, cwd: CWD, state, model: "default", permissionMode: "default", effort: "default", mode: "sdk", permissionModes: ["default", "acceptEdits", "plan"] });
 
 export const MODELS: ModelInfo[] = [{ value: "default", displayName: "Default", description: "Sample model" }];
 

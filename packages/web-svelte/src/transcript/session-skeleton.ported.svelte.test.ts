@@ -26,7 +26,7 @@ window.matchMedia = ((query: string) => ({
 
 const OLD = "11111111-2222-3333-4444-555555555555";
 const PARTNER = "22222222-2222-3333-4444-555555555555";
-const info = { id: OLD, cwd: "/p/demo", state: "idle", model: "default", permissionMode: "default", effort: "default", permissionModes: ["default"] };
+const info = { id: OLD, cwd: "/p/demo", state: "idle", model: "default", permissionMode: "default", effort: "default", mode: "sdk", permissionModes: ["default"] };
 const item = (id: string, title: string, over: object = {}): SessionListItem => ({ ...info, id, title, lastActivity: 0, archived: false, transcript: true, ...over }) as SessionListItem;
 const defer = <T,>() => {
   let resolve!: (v: T) => void;

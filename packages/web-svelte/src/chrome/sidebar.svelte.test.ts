@@ -15,6 +15,7 @@ const item = (id: string, cwd: string, title: string, minutesAgo: number, state:
   model: "default",
   permissionMode: "default",
   effort: "default",
+  mode: "sdk",
   permissionModes: [],
   lastActivity: now - minutesAgo * 60_000,
   archived: false,

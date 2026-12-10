@@ -10,7 +10,7 @@ vi.mock("@web/client.ts", async (orig) => ({ ...(await orig<typeof import("@web/
 const ID = "11111111-2222-3333-4444-555555555555";
 const B = "66666666-7777-8888-9999-000000000000";
 const NEXT = "99999999-2222-3333-4444-555555555555";
-const item = (id: string, cwd: string, title: string): SessionListItem => ({ id, cwd, state: "idle", model: "default", permissionMode: "default", effort: "default", permissionModes: ["default"], title, lastActivity: 0, archived: false, transcript: true });
+const item = (id: string, cwd: string, title: string): SessionListItem => ({ id, cwd, state: "idle", model: "default", permissionMode: "default", effort: "default", mode: "sdk", permissionModes: ["default"], title, lastActivity: 0, archived: false, transcript: true });
 const session = item(ID, "/p/demo", "Demo");
 const second = item(B, "/p/other", "Beta");
 

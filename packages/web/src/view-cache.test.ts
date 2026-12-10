@@ -18,7 +18,7 @@ import {
   type ViewMeta,
 } from "./view-cache.ts";
 
-const info = (id: string): SessionInfo => ({ id, cwd: "/w", state: "idle", model: "m", permissionMode: "default", effort: "medium", permissionModes: ["default"] });
+const info = (id: string): SessionInfo => ({ id, cwd: "/w", state: "idle", model: "m", permissionMode: "default", effort: "medium", mode: "sdk", permissionModes: ["default"] });
 const user = (id: string, text = "q"): Part => ({ type: "user_text", id, text, images: [] });
 const asst = (id: string, text = "a"): Part => ({ type: "assistant_text", id, text, streaming: false });
 const view = (parts: Part[], over: Partial<SessionView> = {}): SessionView => ({

@@ -32,7 +32,7 @@ async function render(over: Partial<ComponentProps<typeof SessionPane>> = {}, vi
   const props: ComponentProps<typeof SessionPane> = {
     scrollKey: 0,
     onInserted: noop,
-    session: { id: "s1", cwd: "/tmp", state: "idle", model: "default", permissionMode: "default", effort: "default", permissionModes: ["default", "acceptEdits", "plan"] },
+    session: { id: "s1", cwd: "/tmp", state: "idle", model: "default", permissionMode: "default", effort: "default", mode: "sdk" as const, permissionModes: ["default", "acceptEdits", "plan"] },
     view,
     models,
     onModel: noop,
@@ -154,7 +154,7 @@ it("the model picker drops the parenthesised note where short, and ring + send s
 });
 
 it("hides the effort chooser for a model without effort support", async () => {
-  const { byId } = await render({ session: { id: "s1", cwd: "/tmp", state: "idle", model: "haiku", permissionMode: "default", effort: "default", permissionModes: ["default"] } });
+  const { byId } = await render({ session: { id: "s1", cwd: "/tmp", state: "idle", model: "haiku", permissionMode: "default", effort: "default", mode: "sdk" as const, permissionModes: ["default"] } });
   expect(byId("session-model")!.textContent).toContain("Haiku 4.5");
   expect(byId("effort-select")).toBeNull();
 });
@@ -176,7 +176,7 @@ it("GH-684: Shift+Tab in a session with agents cycles build, plan, review, build
   const onAgent = vi.fn();
   const caps = { ...ALL_CAPABILITIES, permissionModes: ["default", "acceptEdits"] as never, agents: true };
   const agents = [{ name: "build" }, { name: "plan" }, { name: "review" }];
-  const session = { id: "s1", cwd: "/tmp", state: "idle" as const, model: "default", permissionMode: "default" as const, effort: "default" as const, permissionModes: ["default", "acceptEdits"] as never, capabilities: caps, agent: "build" };
+  const session = { id: "s1", cwd: "/tmp", state: "idle" as const, model: "default", permissionMode: "default" as const, effort: "default" as const, mode: "sdk" as const, permissionModes: ["default", "acceptEdits"] as never, capabilities: caps, agent: "build" };
   const { box, rerender } = await render({ onMode, onAgent, session }, { ...emptySession(), agents });
   await key(box, { key: "Tab", shiftKey: true });
   expect(onAgent).toHaveBeenLastCalledWith("plan");
@@ -193,7 +193,7 @@ it("GH-684: Shift+Tab in an OpenCode session before the agent list arrives, or a
   const onMode = vi.fn();
   const onAgent = vi.fn();
   const caps = { ...ALL_CAPABILITIES, permissionModes: ["default", "acceptEdits"] as never, agents: true };
-  const session = { id: "s1", cwd: "/tmp", state: "idle" as const, model: "default", permissionMode: "default" as const, effort: "default" as const, permissionModes: ["default", "acceptEdits"] as never, capabilities: caps, agent: "build" };
+  const session = { id: "s1", cwd: "/tmp", state: "idle" as const, model: "default", permissionMode: "default" as const, effort: "default" as const, mode: "sdk" as const, permissionModes: ["default", "acceptEdits"] as never, capabilities: caps, agent: "build" };
   // The list is unknown (no agents part yet): build and plan are always there.
   const { box, rerender } = await render({ onMode, onAgent, session }, emptySession());
   await key(box, { key: "Tab", shiftKey: true });
@@ -361,7 +361,7 @@ it("send button follows the session state: label, tooltip, spinner, needs input,
   expect(onInterrupt).toHaveBeenCalledTimes(1);
 
   // GH-1102: an OpenCode session's Stop names OpenCode, also in the prompt box placeholder.
-  const oc: ComponentProps<typeof SessionPane>["session"] = { id: "s1", cwd: "/tmp", state: "running", model: "default", permissionMode: "default", effort: "default", permissionModes: ["default"], engine: "opencode" };
+  const oc: ComponentProps<typeof SessionPane>["session"] = { id: "s1", cwd: "/tmp", state: "running", model: "default", permissionMode: "default", effort: "default", mode: "sdk" as const, permissionModes: ["default"], engine: "opencode" };
   await rerender({ session: oc, view: { ...emptySession(), state: "running" } });
   expect(button().getAttribute("aria-label")).toBe("OpenCode is working. Stop");
   expect(box.placeholder).toMatch(/^OpenCode is working… \(/);
@@ -405,16 +405,16 @@ const openModes = async (byId: (id: string) => HTMLElement | null) => {
 };
 
 it("the permission mode picker lists Auto mode and Don't ask (deny unapproved) next to the other modes; no Auto mode when the model does not offer it", async () => {
-  const { byId } = await render({ session: { id: "s1", cwd: "/tmp", state: "idle", model: "sonnet", permissionMode: "default", effort: "default", permissionModes: [...ALL_MODES] } });
+  const { byId } = await render({ session: { id: "s1", cwd: "/tmp", state: "idle", model: "sonnet", permissionMode: "default", effort: "default", mode: "sdk" as const, permissionModes: [...ALL_MODES] } });
   expect(await openModes(byId)).toEqual(["Ask before edits", "Edit automatically", "Plan mode", "Auto mode", "Don't ask (deny unapproved)", "Bypass permissions"]);
   unmount();
-  const haiku = await render({ session: { id: "s1", cwd: "/tmp", state: "idle", model: "haiku", permissionMode: "default", effort: "default", permissionModes: ["default", "acceptEdits", "plan", "dontAsk"] } });
+  const haiku = await render({ session: { id: "s1", cwd: "/tmp", state: "idle", model: "haiku", permissionMode: "default", effort: "default", mode: "sdk" as const, permissionModes: ["default", "acceptEdits", "plan", "dontAsk"] } });
   expect(await openModes(haiku.byId)).not.toContain("Auto mode");
 });
 
 it("Shift+Tab goes Plan, Auto mode, Bypass and never stops at Don't ask", async () => {
   const onMode = vi.fn();
-  const session = { id: "s1", cwd: "/tmp", state: "idle" as const, model: "sonnet", permissionMode: "plan" as const, effort: "default" as const, permissionModes: [...ALL_MODES] };
+  const session = { id: "s1", cwd: "/tmp", state: "idle" as const, model: "sonnet", permissionMode: "plan" as const, effort: "default" as const, mode: "sdk" as const, permissionModes: [...ALL_MODES] };
   const { box, rerender } = await render({ onMode, session });
   await key(box, { key: "Tab", shiftKey: true });
   expect(onMode).toHaveBeenLastCalledWith("auto");
@@ -778,7 +778,7 @@ it("GH-165: a running turn has exactly one Stop, in the prompt box; the header h
 });
 
 it("the session header shows a static engine tag next to the project", async () => {
-  const b = await render({ session: { id: "s2", cwd: "/tmp", state: "idle", model: "default", permissionMode: "default", effort: "default", permissionModes: ["default"], engine: "opencode" } });
+  const b = await render({ session: { id: "s2", cwd: "/tmp", state: "idle", model: "default", permissionMode: "default", effort: "default", mode: "sdk" as const, permissionModes: ["default"], engine: "opencode" } });
   const tag = b.byId("session-header")!.querySelector('[data-testid="engine-tag"]')!;
   expect(collapse(tag.textContent)).toBe("OpenCode");
   expect(tag.closest("button")).toBeNull();
@@ -840,7 +840,7 @@ it("GH-166: phone: the idle prompt box is one line with a short placeholder; des
     expect(idle.box.placeholder).toBe("Ask Claude…");
     unmount();
     unmount();
-    const oc = await render({ session: { id: "s1", cwd: "/tmp", state: "idle", model: "default", permissionMode: "default", effort: "default", permissionModes: ["default"], engine: "opencode" } });
+    const oc = await render({ session: { id: "s1", cwd: "/tmp", state: "idle", model: "default", permissionMode: "default", effort: "default", mode: "sdk" as const, permissionModes: ["default"], engine: "opencode" } });
     expect(oc.box.placeholder).toBe("Ask OpenCode…");
     unmount();
     const busy = await render({}, { ...emptySession(), state: "running" });
@@ -891,7 +891,7 @@ it("GH-166: phone: mode, model and effort sit behind one settings chip; the tool
 it("GH-166: phone: without effort support the chip has no effort in its name or popup; agents, ring and send stay in the row", async () => {
   const back = phone(true);
   try {
-    const { byId } = await render({ session: { id: "s1", cwd: "/tmp", state: "idle", model: "haiku", permissionMode: "default", effort: "default", permissionModes: ["default"] } }, { ...emptySession(), model: "haiku" });
+    const { byId } = await render({ session: { id: "s1", cwd: "/tmp", state: "idle", model: "haiku", permissionMode: "default", effort: "default", mode: "sdk" as const, permissionModes: ["default"] } }, { ...emptySession(), model: "haiku" });
     expect(byId("session-settings")!.getAttribute("aria-label")).not.toMatch(/effort/i);
     byId("session-settings")!.click(); await settle();
     expect(document.querySelector('[data-testid="effort-select"]')).toBeNull();
@@ -1534,7 +1534,7 @@ it("/btw <question> opens an Aside instead of sending, also while the turn runs"
   const onAside = vi.fn(async () => {});
   const onPrompt = vi.fn(async () => {});
   const running = applyEvent(emptySession(), { type: "event", sessionId: "s1", seq: 1, part: { type: "session_state", id: "session_state", state: "running" } as never });
-  const d = await render({ onAside, onPrompt, session: { id: "s1", cwd: "/tmp", state: "running", model: "default", permissionMode: "default", effort: "default", permissionModes: ["default"] } }, running);
+  const d = await render({ onAside, onPrompt, session: { id: "s1", cwd: "/tmp", state: "running", model: "default", permissionMode: "default", effort: "default", mode: "sdk" as const, permissionModes: ["default"] } }, running);
   await type(d.box, "/btw which file?");
   await key(d.box, { key: "Enter" });
   expect(onAside).toHaveBeenCalledWith("which file?");
@@ -1573,7 +1573,7 @@ it("an Aside pane shows no Ask aside input behind its own permission card (no ne
 
 it("Esc stops the turn of an Aside pane only from inside its popup, and of an owner pane only from outside", async () => {
   const running = applyEvent(emptySession(), { type: "event", sessionId: "s1", seq: 1, part: { type: "session_state", id: "session_state", state: "running" } as never });
-  const run = { id: "s1", cwd: "/tmp", state: "running" as const, model: "default", permissionMode: "default" as const, effort: "default" as const, permissionModes: ["default" as const] };
+  const run = { id: "s1", cwd: "/tmp", state: "running" as const, model: "default", permissionMode: "default" as const, effort: "default" as const, mode: "sdk" as const, permissionModes: ["default" as const] };
   const esc = (t: EventTarget) => act(async () => void t.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Escape" })));
   const inAside = vi.fn();
   const a = await render({ aside: true, onInterrupt: inAside, session: run }, running);
@@ -1594,7 +1594,7 @@ it("Esc stops the turn of an Aside pane only from inside its popup, and of an ow
 
 it("Esc stops the turn of a docked pane only from inside its dock, not from the main area", async () => {
   const running = applyEvent(emptySession(), { type: "event", sessionId: "s1", seq: 1, part: { type: "session_state", id: "session_state", state: "running" } as never });
-  const run = { id: "s1", cwd: "/tmp", state: "running" as const, model: "default", permissionMode: "default" as const, effort: "default" as const, permissionModes: ["default" as const] };
+  const run = { id: "s1", cwd: "/tmp", state: "running" as const, model: "default", permissionMode: "default" as const, effort: "default" as const, mode: "sdk" as const, permissionModes: ["default" as const] };
   const esc = (t: EventTarget) => act(async () => void t.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Escape" })));
   const onInterrupt = vi.fn();
   const d = await render({ docked: true, onInterrupt, session: run }, running);
@@ -1645,7 +1645,7 @@ const NO_STEER = { ...ALL_CAPABILITIES, steering: false, rewind: false, fork: fa
 it("GH-656: without steering Enter queues while a turn runs, and the button says Queue", async () => {
   const onPrompt = vi.fn(async () => {});
   const onQueue = vi.fn(async () => {});
-  const session = { id: "s1", cwd: "/tmp", state: "running" as const, model: "default", permissionMode: "default" as const, effort: "default" as const, permissionModes: ["default" as const], capabilities: NO_STEER };
+  const session = { id: "s1", cwd: "/tmp", state: "running" as const, model: "default", permissionMode: "default" as const, effort: "default" as const, mode: "sdk" as const, permissionModes: ["default" as const], capabilities: NO_STEER };
   const { box, byId } = await render({ onPrompt, onQueue, session }, { ...emptySession(), state: "running" });
   await type(box, "later");
   expect(byId("send")!.getAttribute("aria-label")).toContain("Queue");
@@ -1655,7 +1655,7 @@ it("GH-656: without steering Enter queues while a turn runs, and the button says
 });
 
 it("GH-656: without rewind the button is aria-disabled with the reason, opens no panel", async () => {
-  const session = { id: "s1", cwd: "/tmp", state: "idle" as const, model: "default", permissionMode: "default" as const, effort: "default" as const, permissionModes: ["default" as const], capabilities: NO_STEER };
+  const session = { id: "s1", cwd: "/tmp", state: "idle" as const, model: "default", permissionMode: "default" as const, effort: "default" as const, mode: "sdk" as const, permissionModes: ["default" as const], capabilities: NO_STEER };
   const view = applyEvent(emptySession(), { type: "event", sessionId: "s1", seq: 1, part: { type: "user_text", id: "u1", text: "hello", images: [] } });
   const { el } = await render({ session }, view);
   const btn = [...el.querySelectorAll<HTMLElement>("button")].find((b) => collapse(b.textContent) === "Rewind to before this message")!;

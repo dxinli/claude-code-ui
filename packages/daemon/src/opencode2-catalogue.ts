@@ -152,7 +152,7 @@ export function createOpenCode2Catalogue(ctx: CatalogueContext, o: OpenCode2Cata
           const mode = savedMode === "plan" ? "default" : savedMode;
           // The agent OpenCode has for it, else the folder's default as last read.
           const agent = savedMode === "plan" ? "plan" : (row.agent ?? engine.defaultAgentKnown(cwd));
-          const info = loaded?.info() ?? { id: row.id, cwd, state: "closed" as const, model: saved?.model ?? "default", permissionMode: mode, agent, effort: saved?.effort ?? "default", permissionModes: engine.permissionModes({ allowBypass: ctx.allowBypass }), capabilities: OPENCODE2_CAPABILITIES, engine: engine.name };
+          const info = loaded?.info() ?? { id: row.id, cwd, state: "closed" as const, model: saved?.model ?? "default", permissionMode: mode, agent, effort: saved?.effort ?? "default", mode: "sdk" as const, permissionModes: engine.permissionModes({ allowBypass: ctx.allowBypass }), capabilities: OPENCODE2_CAPABILITIES, engine: engine.name };
           meta.set(row.id, { cwd, title: row.title });
           out.ids.add(row.id);
           out.items.push({ ...info, id: row.id, cwd, title: row.title, lastActivity: row.updated, archived: row.archived, transcript: true, live: false, ...links(row.id) });

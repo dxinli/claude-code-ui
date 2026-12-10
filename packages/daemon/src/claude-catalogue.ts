@@ -209,7 +209,7 @@ export function createClaudeCatalogue(ctx: CatalogueContext, d: ClaudeDeps): Eng
       // An Aside is not a session of the list until Keep as session.
       if (!t.cwd || !allowedCwd(t.cwd) || linked.get(t.sessionId)?.ownerId) continue;
       const loaded = ctx.session(t.sessionId);
-      const live = loaded?.info() ?? { state: "closed" as const, model: "default", permissionMode: "default" as const, effort: "default" as const, permissionModes: [], capabilities: CLAUDE_CAPABILITIES, engine: claudeEngine.name };
+      const live = loaded?.info() ?? { state: "closed" as const, model: "default", permissionMode: "default" as const, effort: "default" as const, mode: "sdk" as const, permissionModes: [], capabilities: CLAUDE_CAPABILITIES, engine: claudeEngine.name };
       const title = CLEARED.test(t.summary) ? (loaded?.untitled() ? "New session" : await clearedTitle(t.sessionId, t.cwd, t)) : t.summary;
       if (loaded) hadTranscript.add(t.sessionId);
       items.set(t.sessionId, { ...live, id: t.sessionId, cwd: (process.platform === "win32" && allowedCwd(t.cwd)) || t.cwd, title, lastActivity: lastAt.get(t.sessionId) ?? t.lastModified, archived: t.tag === ARCHIVED_TAG, transcript: true, ...(!loaded?.live() && { live: false as const }), ...links(t.sessionId) });

@@ -18,7 +18,7 @@ window.matchMedia = ((query: string) => ({
 
 const A = "11111111-2222-3333-4444-555555555555";
 const B = "22222222-2222-3333-4444-555555555555";
-const mk = (id: string, title: string): SessionListItem => ({ id, cwd: "/p/demo", state: "idle", model: "default", permissionMode: "default", effort: "default", permissionModes: ["default"], title, lastActivity: 0, archived: false, transcript: true });
+const mk = (id: string, title: string): SessionListItem => ({ id, cwd: "/p/demo", state: "idle", model: "default", permissionMode: "default", effort: "default", mode: "sdk", permissionModes: ["default"], title, lastActivity: 0, archived: false, transcript: true });
 const sessions = [mk(A, "Shown one"), mk(B, "Fix login redirect")];
 let subscribeSeq = 0;
 const replies: Record<string, unknown> = {

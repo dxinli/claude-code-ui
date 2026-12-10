@@ -309,7 +309,7 @@ export function createOpenCodeCatalogue(ctx: CatalogueContext, o: OpenCodeCatalo
           // Plan is the plan agent (GH-684): a saved plan mode lists as default + agent plan.
           const mode = savedMode === "plan" ? "default" : savedMode;
           const agent = savedMode === "plan" ? "plan" : (saved?.agent ?? (await folderDefault(cwd)));
-          const info = loaded?.info() ?? { id: row.id, cwd, state: "closed" as const, model: saved?.model ?? "default", permissionMode: mode, agent, effort: saved?.effort ?? "default", permissionModes: openCodeEngine.permissionModes({ allowBypass: ctx.allowBypass }), capabilities: OPENCODE_CAPABILITIES, engine: openCodeEngine.name };
+          const info = loaded?.info() ?? { id: row.id, cwd, state: "closed" as const, model: saved?.model ?? "default", permissionMode: mode, agent, effort: saved?.effort ?? "default", mode: "sdk" as const, permissionModes: openCodeEngine.permissionModes({ allowBypass: ctx.allowBypass }), capabilities: OPENCODE_CAPABILITIES, engine: openCodeEngine.name };
           openCodeMeta.set(row.id, { cwd, title: row.title });
           out.ids.add(row.id);
           out.items.push({ ...info, id: row.id, cwd, title: row.title, lastActivity: row.time.updated, archived: !!row.time.archived, transcript: true, live: false, ...links(row.id) });

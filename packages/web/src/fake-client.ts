@@ -36,11 +36,13 @@ export function connect(opts: Opts): Client {
   const warned = new Set<string>();
   const fs = new Set<(m: Extract<ServerMessage, { type: "fs.changed" }>) => void>();
   const terminal = new Set<(m: Extract<ServerMessage, { type: "terminal.output" | "terminal.exit" }>) => void>();
+  const tui = new Set<(m: Extract<ServerMessage, { type: "tui.state" | "permission" | "permission.resolved" | "transcript.changed" }>) => void>();
 
   const dispatch = (m: ServerMessage) => {
     if (m.type === "event") return opts.onEvents ? opts.onEvents([m]) : opts.onEvent?.(m);
     if (m.type === "fs.changed") return fs.forEach((l) => l(m));
     if (m.type === "terminal.output" || m.type === "terminal.exit") return terminal.forEach((l) => l(m));
+    if (m.type === "tui.state" || m.type === "permission" || m.type === "permission.resolved" || m.type === "transcript.changed") return tui.forEach((l) => l(m));
     if (m.type === "sessions.changed") return opts.onSessionsChanged?.(m);
     if (m.type === "plan_usage") return opts.onPlanUsage?.(m.usage);
     if (m.type === "account_usage") return opts.onAccountUsage?.(m.key, m.usage);
@@ -83,6 +85,7 @@ export function connect(opts: Opts): Client {
     },
     onFsChanged: (l) => (fs.add(l), () => void fs.delete(l)),
     onTerminal: (l) => (terminal.add(l), () => void terminal.delete(l)),
+    onTui: (l) => (tui.add(l), () => void tui.delete(l)),
     probe() {},
     close() {},
   } as Client;

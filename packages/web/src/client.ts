@@ -13,6 +13,8 @@ type SearchResultMessage = Extract<ServerMessage, { type: "sessions.search.resul
 type StreamMessage = Extract<ServerMessage, { type: "sessions.search.result" | "project.clone.progress" }>;
 export type CloneProgressMessage = Extract<ServerMessage, { type: "project.clone.progress" }>;
 export type TerminalMessage = Extract<ServerMessage, { type: "terminal.output" | "terminal.exit" }>;
+/** The TUI Session broadcasts (ticket #4 wire surface): not `Event`s (SDK parts), so they need their own route. */
+export type TuiMessage = Extract<ServerMessage, { type: "tui.state" | "permission" | "permission.resolved" | "transcript.changed" }>;
 
 /** "unauthorized": the daemon rejected this browser's token (or it has none); no redial until it is paired. */
 /** A daemon `error` reply; `code` as the daemon sent it (e.g. unknown_session). */
@@ -59,6 +61,8 @@ export function connect(opts: {
   onStale?: (note: string) => void;
   /** The daemon's machine slept during a run (GH-518). */
   onSlept?: (m: Extract<ServerMessage, { type: "daemon_slept" }>) => void;
+  /** The TUI Session broadcasts (ticket #4): state, permission cards and their outcomes, transcript changes. */
+  onTui?: (m: TuiMessage) => void;
   /** A connection is ready: the daemon's `daemon_hello`, or `undefined` when none came within HELLO_WAIT_MS (older daemon). Once per connection. */
   onOpen?: (hello: DaemonHello | undefined) => void;
   onStatus?: (s: ConnectionStatus) => void;
@@ -74,6 +78,7 @@ export function connect(opts: {
   const url = opts.url ?? `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`;
   const fsListeners = new Set<(m: FsChanged) => void>();
   const terminalListeners = new Set<(m: TerminalMessage) => void>();
+  const tuiListeners = new Set<(m: TuiMessage) => void>();
   const streams = new Map<string, (m: StreamMessage) => void>();
   const pending = new Map<string, { resolve: (r: unknown) => void; reject: (e: Error) => void }>();
   let ws: WebSocket | undefined;
@@ -156,6 +161,7 @@ export function connect(opts: {
     if (m.type === "daemon_hello") return announce?.({ daemonId: m.daemonId, logEpoch: m.logEpoch }), false;
     if (m.type === "fs.changed") return fsListeners.forEach((l) => l(m)), false;
     if (m.type === "terminal.output" || m.type === "terminal.exit") return terminalListeners.forEach((l) => l(m)), false;
+    if (m.type === "tui.state" || m.type === "permission" || m.type === "permission.resolved" || m.type === "transcript.changed") return tuiListeners.forEach((l) => l(m)), false;
     if (m.type === "sessions.changed") return opts.onSessionsChanged?.(m), false;
     if (m.type === "plan_usage") return opts.onPlanUsage?.(m.usage), false;
     if (m.type === "account_usage") return opts.onAccountUsage?.(m.key, m.usage), false;
@@ -166,6 +172,14 @@ export function connect(opts: {
     if (m.type === "daemon_stale") return opts.onStale?.(m.note), false;
     if (m.type === "daemon_slept") return opts.onSlept?.(m), false;
     if (m.type === "sessions.search.result" || m.type === "project.clone.progress") return streams.get(m.reqId)?.(m), false;
+    // tui.attach.result is the reply of tui.attach in its own message shape (ticket #4 wire surface).
+    if (m.type === "tui.attach.result") {
+      const p = pending.get(m.reqId);
+      if (!p) return sockDown || console.error("daemon error", m), false;
+      pending.delete(m.reqId);
+      p.resolve({ sessionId: m.sessionId, terminalId: m.terminalId, scrollback: m.scrollback });
+      return true;
+    }
     const p = m.reqId ? pending.get(m.reqId) : undefined;
     // A reply that arrives after its socket went down: markDown already rejected the request.
     if (!p) return sockDown || console.error("daemon error", m), false;
@@ -366,6 +380,11 @@ export function connect(opts: {
     onTerminal(l: (m: TerminalMessage) => void) {
       terminalListeners.add(l);
       return () => void terminalListeners.delete(l);
+    },
+    /** Listens for the TUI Session broadcasts (tui.state, permission, permission.resolved, transcript.changed); returns the unsubscribe. */
+    onTui(l: (m: TuiMessage) => void) {
+      tuiListeners.add(l);
+      return () => void tuiListeners.delete(l);
     },
     close() {
       closed = true;

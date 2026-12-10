@@ -185,7 +185,7 @@ describe("OpenCode agents (GH-684)", () => {
     const list = [{ name: "build" }, { name: "plan", description: "Plans" }];
     let s = [ev(1, { type: "agents", id: "agents", agents: list }), ev(2, { type: "session_agent", id: "session_agent", agent: "plan" })].reduce(applyEvent, emptySession());
     expect(s).toMatchObject({ agent: "plan", agents: list, order: [] });
-    s = withSubscribe(s, { logEpoch: "e", seq: 5, session: { id: "s", cwd: "/", state: "idle", model: "m", permissionMode: "default", effort: "default", agent: "build", permissionModes: [] } });
+    s = withSubscribe(s, { logEpoch: "e", seq: 5, session: { id: "s", cwd: "/", state: "idle", model: "m", permissionMode: "default", effort: "default", agent: "build", mode: "sdk", permissionModes: [] } });
     expect(s.agent).toBe("build");
     // A replayed change older than the reply's values must not win.
     s = applyEvent(s, ev(3, { type: "session_agent", id: "session_agent", agent: "plan" }));
@@ -214,7 +214,7 @@ describe("OpenCode agents (GH-684)", () => {
 
 describe("withSubscribe", () => {
   const filled = (): SessionView => ({ ...[ev(1, text("a", "x")), ev(2, text("b", "y"))].reduce(applyEvent, emptySession()), logEpoch: "e1" });
-  const info: SessionInfo = { id: "s", cwd: "/", state: "idle", model: "sonnet", permissionMode: "acceptEdits", effort: "high", permissionModes: [] };
+  const info: SessionInfo = { id: "s", cwd: "/", state: "idle", model: "sonnet", permissionMode: "acceptEdits", effort: "high", mode: "sdk", permissionModes: [] };
 
   it("keeps the session's plan folders from the reply, also across a reply without them", () => {
     const snap = { heads: [], attentionSeq: 0, page: { parts: [] }, aux: [] };
@@ -331,7 +331,7 @@ it("the end of a keep-warm tick turn does not mark the session unread; a real tu
 });
 
 describe("paging", () => {
-  const info: SessionInfo = { id: "s", cwd: "/", state: "idle", model: "sonnet", permissionMode: "acceptEdits", effort: "high", permissionModes: [] };
+  const info: SessionInfo = { id: "s", cwd: "/", state: "idle", model: "sonnet", permissionMode: "acceptEdits", effort: "high", mode: "sdk", permissionModes: [] };
   const user = (id: string): Part => ({ type: "user_text", id, text: id, images: [] });
   const snap = (over: Partial<Snapshot> = {}): Snapshot => ({
     heads: [],
@@ -478,7 +478,7 @@ describe("run card helpers (GH-718)", () => {
 });
 
 describe("withSubscribe with refs (GH-771)", () => {
-  const info: SessionInfo = { id: "s", cwd: "/", state: "idle", model: "sonnet", permissionMode: "acceptEdits", effort: "high", permissionModes: [] };
+  const info: SessionInfo = { id: "s", cwd: "/", state: "idle", model: "sonnet", permissionMode: "acceptEdits", effort: "high", mode: "sdk", permissionModes: [] };
   const user = (id: string): Part => ({ type: "user_text", id, text: id, images: [] });
   const asst = (id: string): Part => ({ type: "assistant_text", id, text: id, streaming: false });
   const img = "A".repeat(20_000);
