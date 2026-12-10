@@ -11,7 +11,7 @@ const view = (parts: Part[], state?: "running" | "idle"): SessionView => {
   const v = parts.reduce((s, part) => applyEvent(s, { type: "event", sessionId: "s1", seq: s.lastSeq + 1, part }), emptySession());
   return state ? { ...v, state } : v;
 };
-const session = { id: "s1", cwd: "/tmp/demo", state: "idle", model: "default", permissionMode: "default", effort: "default", permissionModes: ["default"] };
+const session = { id: "s1", cwd: "/tmp/demo", state: "idle", model: "default", permissionMode: "default", effort: "default", mode: "sdk", permissionModes: ["default"] };
 const defaults = {
   scrollKey: 0,
   onInserted: noop,

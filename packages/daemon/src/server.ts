@@ -54,6 +54,7 @@ import { CONTINUE_GAP_MS, CONTINUE_PROMPT, createAutoContinue } from "./auto-con
 import { createCompactArchive } from "./compact-archive.ts";
 import { listModels, queuedQuery, type QuestionStore, Session, type SessionSettings, type Transcript } from "./session.ts";
 import { createTerminals } from "./terminals.ts";
+import { createTuiManager } from "./tui-session/manager.ts";
 import { ConfigError, createConfig, runCli, timed, type CliRunner} from "./config.ts";
 import { createPlugins } from "./plugins.ts";
 import { addonAssetHeaders, addonHeaders, createAddons } from "./addons.ts";
@@ -2498,6 +2499,9 @@ export function createDaemon(opts: {
   }, MEM_LOG_MS).unref();
   http.on("close", () => (clearInterval(pinger), clearInterval(lagWatch), clearInterval(memLog)));
 
+  /** The TUI Session manager: this daemon's tmux socket and config file (DESIGN section 7); M0 adds the runtime. */
+  const tui = createTuiManager({ socket: join(privateDir ?? configDir(), "tmux.sock"), configFile: join(configDir(), "tmux.conf") });
+
   /** What the areas (area-*.ts) reach of this daemon. Built once, after every closure it names exists. */
   const ctx: DaemonContext = {
     findSession,
@@ -2595,6 +2599,7 @@ export function createDaemon(opts: {
     replaceUndo,
     uploads,
     terminals,
+    tui,
     config,
     plugins,
     commandCache,

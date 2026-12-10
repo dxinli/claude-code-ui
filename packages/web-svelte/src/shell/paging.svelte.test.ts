@@ -17,7 +17,7 @@ Object.defineProperty(HTMLElement.prototype, "clientHeight", {
 });
 
 const ID = "11111111-2222-3333-4444-555555555555";
-const session: SessionListItem = { id: ID, cwd: "/p/demo", state: "idle", model: "default", permissionMode: "default", effort: "default", permissionModes: ["default"], title: "Demo", lastActivity: 0, archived: false, transcript: true };
+const session: SessionListItem = { id: ID, cwd: "/p/demo", state: "idle", model: "default", permissionMode: "default", effort: "default", mode: "sdk", permissionModes: ["default"], title: "Demo", lastActivity: 0, archived: false, transcript: true };
 const user = (id: string): Part => ({ type: "user_text", id, text: `prompt ${id}`, images: [] });
 const answer = (id: string): Part => ({ type: "assistant_text", id, text: `answer ${id}`, streaming: false });
 const snapshot: Snapshot = { heads: [], attentionSeq: 0, page: { parts: [user("u3"), answer("a3")], older: { before: "u3", pos: 30 } }, aux: [] };

@@ -168,6 +168,10 @@ export const ROUTES: { readonly [T in ClientMessage["type"]]: Route } = {
   "terminal.input": TERMINAL,
   "terminal.resize": TERMINAL,
   "terminal.close": TERMINAL,
+  // TUI sessions live on the Hub's tmux (DESIGN section 3, ADR-0002): never forwarded to a Side.
+  "tui.create": HUB,
+  "tui.attach": HUB,
+  "tui.detach": HUB,
   "git.status": PATH,
   "git.refs": PATH,
   "git.repos": PATH,

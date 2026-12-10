@@ -13,7 +13,7 @@ import { NEW_TAB } from "@web/tabs.ts";
 
 const T = (title: string, cwd: string): TabInfo => ({ title, cwd, group: cwd, state: "idle", unread: false });
 const INFO: Record<string, TabInfo> = { [NEW_TAB]: { title: "New session", unread: false }, a1: T("First", "/p/alpha"), a2: T("Second", "/p/alpha"), b1: T("Beta one", "/p/beta") };
-const row = (id: string, title: string): SessionListItem => ({ id, cwd: "/p/alpha", title, state: "idle", model: "default", permissionMode: "default", effort: "default", permissionModes: [], lastActivity: Date.now(), archived: false, transcript: true });
+const row = (id: string, title: string): SessionListItem => ({ id, cwd: "/p/alpha", title, state: "idle", model: "default", permissionMode: "default", effort: "default", mode: "sdk", permissionModes: [], lastActivity: Date.now(), archived: false, transcript: true });
 const LIST = [row("a", "Fix login"), row("b", "Docs")];
 const noop = { onSelect: () => {}, onClose: () => {}, onMove: () => {}, onMoveGroup: () => {}, onMoveGroupTo: () => {}, onNew: () => {}, onAction: () => {}, onRenamed: () => {} };
 

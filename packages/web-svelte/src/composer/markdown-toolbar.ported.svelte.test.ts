@@ -25,7 +25,7 @@ async function render(over: Partial<ComponentProps<typeof SessionPane>> = {}) {
   const props: ComponentProps<typeof SessionPane> = {
     scrollKey: 0,
     onInserted: noop,
-    session: { id: "s1", cwd: "/tmp", state: "idle", model: "default", permissionMode: "default", effort: "default", permissionModes: ["default"] },
+    session: { id: "s1", cwd: "/tmp", state: "idle", model: "default", permissionMode: "default", effort: "default", mode: "sdk", permissionModes: ["default"] },
     view: emptySession(),
     models: [],
     onModel: noop,

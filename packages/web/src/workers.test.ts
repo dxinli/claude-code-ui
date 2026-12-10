@@ -11,6 +11,7 @@ const item = (id: string, over: Partial<SessionListItem> = {}): SessionListItem 
   model: "default",
   permissionMode: "default",
   effort: "default",
+  mode: "sdk",
   permissionModes: ["default"],
   title: `title ${id}`,
   lastActivity: 0,

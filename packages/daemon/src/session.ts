@@ -249,6 +249,7 @@ export class Session {
       model,
       permissionMode,
       effort,
+      mode: "sdk",
       ...(agent !== undefined && { agent }),
       permissionModes: this.engine.permissionModes({ allowBypass: this.opts.allowBypass, supportsAuto: this.opts.supportsAuto?.(model, this.cwd) }),
       capabilities: this.engine.capabilities,

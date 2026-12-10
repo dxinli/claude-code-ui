@@ -125,8 +125,8 @@ export function createWs(app: App): WsSlice {
     if (store.get().tabs.includes(from)) {
       const old = app.conn.infos[from] ?? app.conn.list.find((x) => x.id === from);
       if (!app.conn.infos[to] && old) {
-        const { cwd, state, model, permissionMode, effort, agent, permissionModes, capabilities } = old;
-        app.conn.infos = { ...app.conn.infos, [to]: { id: to, cwd, state, model, permissionMode, effort, ...(agent !== undefined && { agent }), permissionModes, capabilities } };
+        const { cwd, state, model, permissionMode, effort, agent, permissionModes, capabilities, mode } = old;
+        app.conn.infos = { ...app.conn.infos, [to]: { id: to, cwd, state, model, permissionMode, effort, mode: mode ?? "sdk", ...(agent !== undefined && { agent }), permissionModes, capabilities } };
       }
       // The daemon titles an unprompted heir "New session" (the tab shows that, not "Untitled", until the list or the reply).
       if (!app.conn.titles[to]) app.conn.titles = { ...app.conn.titles, [to]: "New session" };

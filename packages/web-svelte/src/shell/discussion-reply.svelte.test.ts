@@ -23,7 +23,7 @@ const loaded = async (ready: () => boolean = () => !!el.querySelector("[data-dis
   for (let i = 0; i < 100 && !ready(); i++) { await ((await new Promise((r) => setTimeout(r, 20)))); await settle(); }
 };
 const render = async (v: SessionView, ready: string = "[data-discuss-part]") => {
-  root.render(SessionPane, { scrollKey: 0, onInserted: noop, connected: true, session: { id: "s1", cwd: "/tmp", state: "idle", model: "default", permissionMode: "default", effort: "default", permissionModes: [] }, view: v, models: [], onModel: noop, onMode: noop, onEffort: noop, onUpload: async () => "", onPrompt: async () => {}, onSearch: async () => [], onInterrupt: noop, onRewindPreview: async () => ({ filesChanged: [], insertions: 0, deletions: 0, conversation: false }), onRewind: async () => {}, onRespond: noop, onAnswer: noop, onBack: async () => ({}), onDiscussion: request, onDiscussStart: noop, onOpenPoint: noop }); await settle();
+  root.render(SessionPane, { scrollKey: 0, onInserted: noop, connected: true, session: { id: "s1", cwd: "/tmp", state: "idle", model: "default", permissionMode: "default", effort: "default", mode: "sdk", permissionModes: [] }, view: v, models: [], onModel: noop, onMode: noop, onEffort: noop, onUpload: async () => "", onPrompt: async () => {}, onSearch: async () => [], onInterrupt: noop, onRewindPreview: async () => ({ filesChanged: [], insertions: 0, deletions: 0, conversation: false }), onRewind: async () => {}, onRespond: noop, onAnswer: noop, onBack: async () => ({}), onDiscussion: request, onDiscussStart: noop, onOpenPoint: noop }); await settle();
   await loaded(() => !!el.querySelector(ready));
 };
 
@@ -71,7 +71,7 @@ it("a normal message while a Discussion is active ends it and is carried instead
   setDiscussions({ byOwner: { s1: [disc()] } });
   const onPrompt = vi.fn(async () => {});
   request.mockClear();
-  root.render(SessionPane, { scrollKey: 0, onInserted: noop, connected: true, session: { id: "s1", cwd: "/tmp", state: "idle", model: "default", permissionMode: "default", effort: "default", permissionModes: [] }, view: view([user("u1", "go"), text("m2:0", "Reply"), turnResult()]), models: [], onModel: noop, onMode: noop, onEffort: noop, onUpload: async () => "", onPrompt: onPrompt, onSearch: async () => [], onInterrupt: noop, onRewindPreview: async () => ({ filesChanged: [], insertions: 0, deletions: 0, conversation: false }), onRewind: async () => {}, onRespond: noop, onAnswer: noop, onBack: async () => ({}), onDiscussion: request, onDiscussStart: noop, onOpenPoint: noop }); await settle();
+  root.render(SessionPane, { scrollKey: 0, onInserted: noop, connected: true, session: { id: "s1", cwd: "/tmp", state: "idle", model: "default", permissionMode: "default", effort: "default", mode: "sdk", permissionModes: [] }, view: view([user("u1", "go"), text("m2:0", "Reply"), turnResult()]), models: [], onModel: noop, onMode: noop, onEffort: noop, onUpload: async () => "", onPrompt: onPrompt, onSearch: async () => [], onInterrupt: noop, onRewindPreview: async () => ({ filesChanged: [], insertions: 0, deletions: 0, conversation: false }), onRewind: async () => {}, onRespond: noop, onAnswer: noop, onBack: async () => ({}), onDiscussion: request, onDiscussStart: noop, onOpenPoint: noop }); await settle();
   await loaded(() => !!el.querySelector("[data-discuss-part]"));
   const box = el.querySelector<HTMLTextAreaElement>('textarea[aria-label="Prompt"]')!;
   const type = async (t: string) => {
