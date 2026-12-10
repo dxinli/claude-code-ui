@@ -108,7 +108,7 @@ export type SessionInfo = {
   model: string;
   permissionMode: PermissionMode;
   effort: Effort;
-  /** The session's mode (ADS-0006): "sdk" = the upstream Claude Agent SDK session timeline; "tui" = tmux + PTY + xterm (the TUI Session mode). SDK sessions never send another value. */
+  /** The session's mode (ADR-0006): "sdk" = the upstream Claude Agent SDK session timeline; "tui" = tmux + PTY + xterm (the TUI Session mode). SDK sessions never send another value. */
   mode: "sdk" | "tui";
   /** TUI mode only: the id of the Attach PTY a client Attachs to ("": none attached yet). */
   terminalId?: string;

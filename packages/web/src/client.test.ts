@@ -67,6 +67,20 @@ describe("connect", () => {
     c.close();
   });
 
+  it("routes a tui.state frame to the onTui connect option (not only to client.onTui listeners)", async () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const got: { state: string; attached?: boolean }[] = [];
+    let opens = 0;
+    const c = connect({ url, token: "t", onEvent: () => {}, onOpen: () => opens++, onTui: (m) => (m.type === "tui.state" && got.push({ state: m.state, attached: m.attached })) });
+    await until(() => opens === 1);
+    for (const s of wss.clients) s.send(JSON.stringify({ type: "tui.state", sessionId: "t9", state: "exited", attached: true }));
+    await until(() => got.length === 1);
+    expect(got).toEqual([{ state: "exited", attached: true }]);
+    expect(err).not.toHaveBeenCalled();
+    c.close();
+    err.mockRestore();
+  });
+
   it("routes the TUI broadcasts (tui.state, permission, permission.resolved, transcript.changed) to onTui, not to the daemon-error log", async () => {
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
     const got: string[] = [];

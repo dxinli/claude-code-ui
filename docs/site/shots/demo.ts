@@ -24,6 +24,7 @@ export const listItem = (id: string, over: Partial<SessionListItem> & { title: s
   model: "default",
   permissionMode: "default",
   effort: "default",
+  mode: "sdk",
   permissionModes: [...MODES],
   lastActivity: NOW - 5 * MIN,
   archived: false,
