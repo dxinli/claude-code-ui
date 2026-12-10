@@ -15,7 +15,7 @@ TUI 会话的 Activity/Permission 需要 Claude Code 的 Hook 事件。Hook 是�
 - 每个 TUI Session 生成独立 settings，通过 `claude --settings <path>` 合并。
 - Hook 端点：`POST /api/hooks/<sessionId>/<token>`；**仅 loopback**；token 权限 0600；请求体大小限制。
 - `SessionStart`、`PreToolUse` 用**异步 command hook**（HTTP hook 不支持 SessionStart；且不能阻塞）。
-- `PermissionRequest` 用 HTTP hook，`timeout: 600`；`UserPromptSubmit`/`PostToolUse`/`PostToolUseFailure`/`Stop`/`SubagentStop` 用 5s；`SessionEnd` 用 1s。
+- `PermissionRequest` 用 HTTP hook，`timeout: 5`，卡片纯展示、让 claude 尽快自己弹窗（2026-12-11 盘问修正，原 600s 会让 TUI 干等网页）；`UserPromptSubmit`/`PostToolUse`/`PostToolUseFailure`/`Stop`/`SubagentStop` 用 5s；`SessionEnd` 用 1s。
 - Hook 超时/失败/未授权：只更新侧栏降级状态；TUI 不受影响。
 - TUI 模式下权限由 TUI 自己弹窗；网页 Permission Card MVP 只读，不抢答。
 

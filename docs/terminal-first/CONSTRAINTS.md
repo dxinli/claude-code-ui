@@ -27,6 +27,7 @@
 
 - **约束**：一个 TUI Session 拥有一个 Attach PTY；键盘输入只经该 PTY 写入；tmux 是 Session 的宿主，服务重启后通过 tmux 重新 Attach。
 - **为什么**：TUI 状态在进程内；tmux 提供跨浏览器/跨服务重启的保活；单一输入源避免多客户端竞态。
+- tmux server 生命周期：socket 固定为 `<stateDir>/tmux.sock`（多 daemon 实例隔离）；惰性启动；daemon 退出不杀 tmux；对账只认注册表内的会话名。
 - **验证**：断线、刷新、服务重启验收；代码评审确认没有第二条输入路径；输入串行化测试。
 - **例外**：Windows 原生（无 tmux）不在 MVP；如支持需 ADR。
 
