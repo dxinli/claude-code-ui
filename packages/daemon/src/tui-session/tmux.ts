@@ -126,6 +126,10 @@ export function createTmuxAdapter(o: TmuxAdapterOptions) {
 }
 
 /** DESIGN section 7 start command: the login shell in `cwd` running `claude` with a fresh or resumed Claude Session ID;
- * every interpolated value goes through quote() (C9). `resume: "last"` resumes that Claude Session ID instead of a new one. */
-export const startCommand = ({ cwd, claudeBin, sessionId, resume }: { cwd: string; claudeBin: string; sessionId: string; resume?: "new" | "last" }): string =>
-  `unset PATH; exec "$SHELL" -lic 'cd ${quote(cwd)} && exec ${quote(claudeBin)} ${resume === "last" ? `--resume ${quote(sessionId)}` : `--session-id ${quote(sessionId)}`}'`;
+ * every interpolated value goes through quote() (C9). `resume: "last"` resumes that Claude Session ID instead of a new one.
+ * The inner script is built first and quoted exactly once as the `-c` argument: quote() of a value inside single quotes
+ * cannot nest (a `'` closes the quoting), so the values are quoted inside the script and the script itself is quoted. */
+export const startCommand = ({ cwd, claudeBin, sessionId, resume }: { cwd: string; claudeBin: string; sessionId: string; resume?: "new" | "last" }): string => {
+  const script = `cd ${quote(cwd)} && exec ${quote(claudeBin)} ${resume === "last" ? `--resume ${quote(sessionId)}` : `--session-id ${quote(sessionId)}`}`;
+  return `unset PATH; exec "$SHELL" -lic ${quote(script)}`;
+};

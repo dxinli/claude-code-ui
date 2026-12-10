@@ -1,6 +1,18 @@
 // @module-tag user-visible
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { quote } from "../../src/tui-session/quote.ts";
 import { createTmuxAdapter, startCommand, type TmuxError, type TmuxRunner } from "../../src/tui-session/tmux.ts";
+
+
+
+
+
+// POSIX-only assertions (shell syntax, $SHELL execution); skipped on Windows (C12: the MVP is WSL/Linux).
+const posix = process.platform !== "win32";
 
 // DESIGN section 7 command table with a fake runner: no tmux runs in CI (C11). The runner records the exact argv it is
 // given and answers canned output, so command shape and stdout parsing are both asserted.
@@ -93,18 +105,71 @@ describe("tmux adapter error mapping (DESIGN section 4.2)", () => {
 });
 
 describe("tmux start command (DESIGN section 7)", () => {
-  it("quotes every interpolated value; a resumed session passes --resume", () => {
-    expect(startCommand({ cwd: "/home/me/repo", claudeBin: "/usr/bin/claude", sessionId: "abc", resume: "new" })).toBe(
-      `unset PATH; exec "$SHELL" -lic 'cd '/home/me/repo' && exec '/usr/bin/claude' --session-id 'abc''`,
-    );
-    expect(startCommand({ cwd: "/w/x", claudeBin: "claude", sessionId: "s1", resume: "last" })).toBe(
-      `unset PATH; exec "$SHELL" -lic 'cd '/w/x' && exec 'claude' --resume 's1''`,
-    );
+  it("quotes the whole -c script once; a resumed session passes --resume, a new one --session-id", () => {
+    const cmd = startCommand({ cwd: "/home/me/repo", claudeBin: "/usr/bin/claude", sessionId: "abc", resume: "new" });
+    // The design's shape: the login shell runs the script as one quoted -c argument.
+    expect(cmd.startsWith(`unset PATH; exec "$SHELL" -lic `)).toBe(true);
+    expect(cmd.endsWith("'")).toBe(true);
+    // Balanced single quotes: an odd count is the "unterminated quote" failure this guards against.
+    expect((cmd.match(/'/g) ?? []).length % 2).toBe(0);
+    expect(cmd).toContain("--session-id");
+    expect(startCommand({ cwd: "/w/x", claudeBin: "claude", sessionId: "s1", resume: "last" })).toContain("--resume");
+    expect(startCommand({ cwd: "/w/x", claudeBin: "claude", sessionId: "s1", resume: "last" })).not.toContain("--session-id");
   });
 
-  it("a claude path or session id with an apostrophe cannot break out of the quoting", () => {
-    const cmd = startCommand({ cwd: "/w", claudeBin: "/opt/it's/claude", sessionId: "a'b", resume: "new" });
-    expect(cmd).toBe(`unset PATH; exec "$SHELL" -lic 'cd '/w' && exec '/opt/it'\\''s/claude' --session-id 'a'\\''b''`);
+  it.runIf(posix)("sh -n accepts the command: plain cwd, cwd with a space, cwd with an apostrophe", () => {
+    // The regression this guards: an odd number of single quotes made sh reject the command ("unterminated quote"),
+    // so no TUI session could ever start.
+    for (const cwd of ["/home/me/repo", "/home/me/my repo", "/home/me/it's/repo"]) {
+      const cmd = startCommand({ cwd, claudeBin: "/usr/bin/claude", sessionId: "abc", resume: "new" });
+      expect(spawnSync("/bin/sh", ["-n", "-c", cmd], { encoding: "utf8" }).status).toBe(0);
+    }
+  });
+
+  it.runIf(posix)("the login shell receives -l -i -c and the exact script, resume included", () => {
+    // The whole point of quoting the script once: $SHELL's argv is the script verbatim, whatever quotes it holds.
+    const dir = mkdtempSync(join(tmpdir(), "tui-start-"));
+    try {
+      const argvFile = join(dir, "argv");
+      writeFileSync(join(dir, "fake-shell"), `#!/bin/sh\nprintf '%s\\n' "$@" > ${JSON.stringify(argvFile)}\n`);
+      chmodSync(join(dir, "fake-shell"), 0o700);
+      const res = spawnSync("/bin/sh", ["-c", startCommand({ cwd: "/home/me/repo", claudeBin: "/usr/bin/claude", sessionId: "abc", resume: "new" })], {
+        env: { SHELL: join(dir, "fake-shell"), PATH: "/usr/bin:/bin" },
+        encoding: "utf8",
+      });
+      expect(res.status).toBe(0);
+      // One word "-lic" (sh reads it as -l -i -c) and the script verbatim: the quoting is what is under test.
+      expect(readFileSync(argvFile, "utf8").split("\n").filter(Boolean)).toEqual([
+        "-lic",
+        "cd '/home/me/repo' && exec '/usr/bin/claude' --session-id 'abc'",
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.runIf(posix)("an apostrophe in the claude path or session id reaches claude literally, not as shell", () => {
+    // C9: a folder or path named with an apostrophe must not run as shell. The script passes quote()'s escaping
+    // through; the shell parsing the script must see the values verbatim.
+    const dir = mkdtempSync(join(tmpdir(), "tui-start-"));
+    try {
+      const argvFile = join(dir, "claude-argv");
+      writeFileSync(join(dir, "claude"), `#!/bin/sh\nprintf '%s\\n' "$@" > ${JSON.stringify(argvFile)}\n`);
+      chmodSync(join(dir, "claude"), 0o700);
+      const cmd = startCommand({ cwd: dir, claudeBin: join(dir, "claude"), sessionId: "a'b", resume: "new" });
+      // First the -c script lands verbatim on $SHELL's argv, then the script itself runs claude with the values.
+      const shellFile = join(dir, "shell-argv");
+      writeFileSync(join(dir, "fake-shell"), `#!/bin/sh\nprintf '%s\\n' "$@" > ${JSON.stringify(shellFile)}\n`);
+      chmodSync(join(dir, "fake-shell"), 0o700);
+      expect(spawnSync("/bin/sh", ["-c", cmd], { env: { SHELL: join(dir, "fake-shell"), PATH: "/usr/bin:/bin" }, encoding: "utf8" }).status).toBe(0);
+      const script = readFileSync(shellFile, "utf8").split("\n").filter(Boolean)[1];
+      expect(script).toBe(`cd ${quote(dir)} && exec ${quote(join(dir, "claude"))} --session-id 'a'\\''b'`);
+      expect(spawnSync("/bin/sh", ["-c", script!], { env: { PATH: dir }, encoding: "utf8" }).status).toBe(0);
+      // "$@" carries the arguments after argv[0] (the claude path exec set): the id arrives verbatim.
+      expect(readFileSync(argvFile, "utf8").split("\n").filter(Boolean)).toEqual(["--session-id", "a'b"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
