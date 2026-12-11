@@ -992,5 +992,4 @@ export default {
   "tui.restart": "Restart",
   "tui.restartFresh": "New conversation",
   "tui.restarting": "Restarting…",
-  "tui.restartFailed": "The session could not restart: {message}",
 } as const;

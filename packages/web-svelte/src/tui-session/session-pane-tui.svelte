@@ -42,7 +42,8 @@
       if (e.message !== "disconnected") error = e.message;
       throw e; // the view keeps its (empty) screen; a reconnect attaches again
     });
-  /** Restarts an exited session (tui.restart) and attaches the view to the new runtime. */
+  /** Restarts an exited session (tui.restart); the running frame (or this session's own state change) re-attaches the
+   *  view through `reattachTick`, one attach path only. */
   const restart = (fresh: boolean) => {
     if (restarting) return;
     restarting = true;
@@ -50,7 +51,7 @@
     client
       .request({ type: "tui.restart", sessionId: s.id, ...(fresh && { fresh: true }) })
       .then(
-        () => void attach().catch(() => {}),
+        () => {}, // the tui.state running frame drives the re-attach
         (e: Error) => e.message !== "disconnected" && (error = e.message),
       )
       .finally(() => (restarting = false));

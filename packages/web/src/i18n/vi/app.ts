@@ -994,6 +994,5 @@ export default {
   "tui.restart": "Khởi động lại",
   "tui.restartFresh": "Cuộc trò chuyện mới",
   "tui.restarting": "Đang khởi động lại…",
-  "tui.restartFailed": "Không thể khởi động lại phiên: {message}",
 } satisfies Partial<Messages>;
 
