@@ -24,12 +24,37 @@
   let { id, s, client, status, tuiState, active, onCloseTab }: Props = $props();
   const termId = s.terminalId || tuiTerminalId(s.id);
   let error = $state<string | undefined>();
+  let restarting = $state(false);
+  /** The attach sequence the view runs: bumped on the running frame so the same xterm resets and replays the restarted session. */
+  let reattachTick = $state(0);
+  let wasExited = $state(false);
+  // Another tab (or this one) restarted the session: exited → running means a new runtime, so the view attaches again.
+  $effect(() => {
+    if (tuiState?.state === "exited") wasExited = true;
+    else if (tuiState?.state === "running" && wasExited) {
+      wasExited = false;
+      reattachTick++;
+    }
+  });
 
   const attach = () =>
     client.request<TuiAttachResult>({ type: "tui.attach", sessionId: s.id }).catch((e: Error) => {
       if (e.message !== "disconnected") error = e.message;
       throw e; // the view keeps its (empty) screen; a reconnect attaches again
     });
+  /** Restarts an exited session (tui.restart) and attaches the view to the new runtime. */
+  const restart = (fresh: boolean) => {
+    if (restarting) return;
+    restarting = true;
+    error = undefined;
+    client
+      .request({ type: "tui.restart", sessionId: s.id, ...(fresh && { fresh: true }) })
+      .then(
+        () => void attach().catch(() => {}),
+        (e: Error) => e.message !== "disconnected" && (error = e.message),
+      )
+      .finally(() => (restarting = false));
+  };
   // base64 on the wire (raw pane bytes are not UTF-8): the bytes go to xterm.write as they are. A string would be
   // read as UTF-16 code points, turning CJK/emoji into Latin-1 garbage (C8).
   const replay = (scrollback: string) => decodeTuiOutput(scrollback);
@@ -47,7 +72,16 @@
   };
 </script>
 
-<SessionPaneTuiHeader session={s} state={tuiState?.state} attached={tuiState?.attached} error={error} onCloseTab={onCloseTab} />
+<SessionPaneTuiHeader
+  session={s}
+  state={tuiState?.state}
+  attached={tuiState?.attached}
+  {error}
+  {restarting}
+  onCloseTab={onCloseTab}
+  onRestart={() => restart(false)}
+  onRestartFresh={() => restart(true)}
+/>
 
 <TerminalView
   {status}
@@ -57,6 +91,7 @@
   active={!!active}
   focusShell={{ current: true }}
   focusTick={0}
+  {reattachTick}
   focusedOnly={true}
   attach={attach}
   subscribeOutput={subscribeOutput}

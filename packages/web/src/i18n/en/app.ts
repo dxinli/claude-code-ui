@@ -988,4 +988,9 @@ export default {
   "tui.newSessionDefault": "TUI",
   "tui.closeTab": "Close tab",
   "tui.createHint": "The TUI session is starting — type in the terminal; the first message is not sent.",
+  // tui-session (M1): restarting an exited session
+  "tui.restart": "Restart",
+  "tui.restartFresh": "New conversation",
+  "tui.restarting": "Restarting…",
+  "tui.restartFailed": "The session could not restart: {message}",
 } as const;

@@ -1,5 +1,5 @@
 // @module-tag user-visible
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, createRoot, settle } from "@/lib/test-root.svelte.ts";
 import type { ServerMessage, SessionInfo } from "@claude-ui/protocol";
 import SessionPaneTui from "./session-pane-tui.svelte";
@@ -113,14 +113,19 @@ const fakeClient = () => {
 };
 
 const flush = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
-const render = (client: ReturnType<typeof fakeClient>, status: "connected" | "reconnecting" = "connected", active = true) =>
+const render = (
+  client: ReturnType<typeof fakeClient>,
+  status: "connected" | "reconnecting" = "connected",
+  active = true,
+  tuiState: { state: "running" | "exited"; attached?: boolean } = { state: "running", attached: true },
+) =>
   act(async () =>
     root.render(SessionPaneTui, {
       id: "tui-s1",
       s: session,
       client: client as never,
       status,
-      tuiState: { state: "running", attached: true },
+      tuiState,
       active,
       onCloseTab: () => {},
     }),
@@ -217,4 +222,69 @@ it("re-attaches on reconnect (replay semantics: clear then replay)", async () =>
   await flush();
   expect(c.request).toHaveBeenCalledWith(expect.objectContaining({ type: "tui.attach", sessionId: "tui-s1" }));
   expect(xterm.all[0]!.written).toEqual([bytes("older\n")]);
+});
+
+/** The attaches in a fake client's request calls. */
+const attaches = (c: ReturnType<typeof fakeClient>) =>
+  (c.request as unknown as { mock: { calls: [{ type: string }][] } }).mock.calls.filter(([m]) => m.type === "tui.attach").length;
+
+describe("restart of an exited TUI Session (DESIGN section 5)", () => {
+  it("offers Restart only for an exited session; the click sends tui.restart and re-attaches on running", async () => {
+    const c = fakeClient();
+    await render(c, "connected", true, { state: "exited" });
+    await flush();
+    const before = attaches(c);
+    expect(c.sent().some((m) => m.type === "tui.restart")).toBe(false);
+    const button = el.querySelector<HTMLElement>('[data-testid="tui-session-restart"]')!;
+    expect(button).toBeTruthy();
+    button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await settle();
+    expect(c.sent()).toContainEqual(expect.objectContaining({ type: "tui.restart", sessionId: "tui-s1" }));
+    // Success re-attaches the same xterm (reset + the new conversation's replay).
+    expect(attaches(c)).toBe(before + 1);
+    await flush();
+    // The same xterm keeps the pane: it attaches again and replays (the fake answers an empty snapshot, so no reset).
+    expect(xterm.all).toHaveLength(1);
+  });
+
+  it("a no-restart running session has no Restart button; a state broadcast exited → running re-attaches", async () => {
+    const c = fakeClient();
+    await render(c, "connected", true, { state: "running" });
+    await flush();
+    expect(el.querySelector('[data-testid="tui-session-restart"]')).toBeFalsy();
+    // Another tab restarted it: the exited → running broadcast lands as a tuiState change, and this pane attaches
+    // to the new runtime without sending a restart of its own.
+    await render(c, "connected", true, { state: "exited" });
+    await flush();
+    const before = attaches(c);
+    await render(c, "connected", true, { state: "running" });
+    await flush();
+    expect(attaches(c)).toBeGreaterThan(before);
+    expect(c.sent().some((m) => m.type === "tui.restart")).toBe(false);
+  });
+
+  it("New conversation sends fresh: true", async () => {
+    const c = fakeClient();
+    await render(c, "connected", true, { state: "exited" });
+    await flush();
+    const fresh = el.querySelector<HTMLElement>('[data-testid="tui-session-restart-fresh"]')!;
+    fresh.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await settle();
+    expect(c.sent()).toContainEqual(expect.objectContaining({ type: "tui.restart", sessionId: "tui-s1", fresh: true }));
+  });
+
+  it("a refused restart surfaces its error in the header and does not re-attach", async () => {
+    const c = fakeClient();
+    c.request = vi.fn(async (m: { type: string; sessionId?: string }) => {
+      if (m.type === "tui.attach") return { sessionId: m.sessionId, terminalId: `tui:${m.sessionId}`, scrollback: "" };
+      throw Object.assign(new Error("the cwd is gone"), { code: "cwd_not_allowed" });
+    }) as never;
+    await render(c, "connected", true, { state: "exited" });
+    await flush();
+    const before = attaches(c);
+    el.querySelector<HTMLElement>('[data-testid="tui-session-restart"]')!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await settle();
+    expect(el.querySelector("[data-testid=tui-session-error]")?.textContent).toContain("the cwd is gone");
+    expect(attaches(c)).toBe(before);
+  });
 });
