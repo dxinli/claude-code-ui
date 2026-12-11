@@ -122,7 +122,15 @@ export function createConn(app: App): ConnSlice {
     refreshList: () => refreshList(),
     replied: (id, r) => followReplied(id, r),
     dropped: (id) => followDropped(id),
-    gone: (id) => forget(id),
+    // A hash page load of a TUI Session can subscribe before the list names it: never forget a row the fresh list
+    // still shows as TUI (it has no SDK session, the unknown_session is expected).
+    gone: (id) => {
+      const mode = () => infos[id]?.mode ?? list.find((s) => s.id === id)?.mode;
+      if (mode() === "tui") return;
+      void refreshList().then(() => {
+        if (mode() !== "tui") forget(id);
+      });
+    },
     failed: (ids, message) => followFailed(ids, message),
     error: (message) => (error = message),
   });
