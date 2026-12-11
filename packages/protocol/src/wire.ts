@@ -126,10 +126,10 @@ export type SessionInfo = {
  * `transcript`: false until the first prompt; such a session cannot be renamed or archived (the SDK has no file to write to).
  * `coordinator`: started as coordinator; `coordinatorId` + `workerName`: a worker's link (sessions.json, survives restarts).
  * `live`: false when the session has no CLI process in this daemon (never prompted, `worker_close`, idle close, CLI ended, not loaded); absent while one runs (and from older daemons).
- * `tuiState`: a `mode: "tui"` row's base state (`running`/`exited`); the client seeds its header from it after a page
+ * `tuiState`: a `mode: "tui"` row's base state (`running`/`needs_input`/`idle`/`exited`); the client seeds its header from it after a page
  * load or a daemon restart, since reconcile sends no per-record `tui.state` frame. Absent on SDK rows and old daemons.
  */
-export type SessionListItem = SessionInfo & { title: string; lastActivity: number; archived: boolean; transcript: boolean; coordinator?: true; coordinatorId?: string; workerName?: string; live?: false; tuiState?: "running" | "exited" };
+export type SessionListItem = SessionInfo & { title: string; lastActivity: number; archived: boolean; transcript: boolean; coordinator?: true; coordinatorId?: string; workerName?: string; live?: false; tuiState?: "running" | "needs_input" | "idle" | "exited" };
 export type FsEntry = { name: string; path: string; isDir: boolean };
 
 /**
@@ -438,6 +438,11 @@ export type ClientMessage = { reqId: string; side?: string } & (
    * re-attaches on the `tui.state` running frame. Errors: `session_not_found`, `not_exited` (it is running),
    * `tmux_missing`, `claude_missing`, `cwd_not_allowed` (the cwd is gone), `tmux_failed`. Reply TuiRestartResult. */
   | { type: "tui.restart"; sessionId: string; fresh?: boolean }
+  /** The read-only Transcript of a TUI Session (DESIGN §9): the newest page, or the page before `before` (the oldest part
+   *  id the client holds). `limit` defaults TUI_TRANSCRIPT_PARTS, clamps to 1..TUI_TRANSCRIPT_PARTS_MAX. The reply is
+   *  TuiTranscriptResult; the transcript file is only read (C5). Errors: `session_not_found`, `bad_request` (a bad
+   *  before/limit). */
+  | { type: "tui.transcript"; sessionId: string; before?: string; limit?: number }
   /**
    * Status bar: branch and diff size of `cwd` (a session's cwd, inside the roots).
    * `exact` (every git.* message below and `fs.media` / `media.read` with `hash`): refused with `not_git` "Not a repository top" unless `cwd` is its repository's top (an uninitialised submodule folder would answer for the superproject).
@@ -701,8 +706,9 @@ export type ServerMessage =
   | { type: "tui.attach.result"; reqId: string; sessionId: string; terminalId: string; scrollback: string }
   /** The TUI session's state (R13): `state` is the base state derived from hooks and process liveness, `running` / `needs_input` /
    * `idle` / `exited`; `attached`: this session has subscribers now (an overlay badge only, never the base state);
-   * `activity`: the latest hook event summary, when known. Sent on state transitions and on attach. */
-  | { type: "tui.state"; sessionId: string; state: "running" | "needs_input" | "idle" | "exited"; attached?: boolean; activity?: string }
+   * `activity`: the latest hook event summary, when known; `hooks`: the hook channel's health for this pane ("unknown" on an
+   * older daemon). SessionEnd leads `exited`; the 500 ms pane poll is the safety net. Sent on state transitions and on attach. */
+  | { type: "tui.state"; sessionId: string; state: "running" | "needs_input" | "idle" | "exited"; attached?: boolean; activity?: string; hooks?: "ok" | "degraded" | "unknown" }
   /** A Permission Card from the PermissionRequest hook (DESIGN section 10.1, the M2 semantic side channel): the TUI shows its own
    * dialog; this card is read-only display. `permission.resolved` follows with the outcome. */
   | { type: "permission"; sessionId: string; card: PermissionCard }
@@ -1028,22 +1034,38 @@ export type TuiRestartResult = { session: SessionInfo & { mode: "tui"; terminalI
 /** tui.attach: `sessionId` as sent, `terminalId` for input/resize, `scrollback`: base64 RingBuffer snapshot (see the
  * tui.attach.result comment). Errors: `session_not_found`. */
 export type TuiAttachResult = { sessionId: string; terminalId: string; scrollback: string };
+/** tui.transcript: `parts` whole converted parts, oldest first; `older`: the id of the oldest part in this page, absent at
+ *  the start (the next request's `before`); `title`: the title derived from the first human prompt, absent when none or
+ *  unreadable. Errors: `session_not_found`, `bad_request` (see the tui.transcript comment). */
+export type TuiTranscriptResult = { parts: Part[]; older?: string; title?: string };
+/** tui.transcript's default page size, and its clamp. */
+export const TUI_TRANSCRIPT_PARTS = 100;
+export const TUI_TRANSCRIPT_PARTS_MAX = 300;
 
 /** One permission request as the TUI permission flow presents it (DESIGN section 10.1). M2 fills the hook-derived fields;
- * shown read-only while the TUI handles the dialog itself. */
+ * shown read-only while the TUI handles the dialog itself (the web never answers). */
 export type PermissionCard = {
-  /** Card id (matches `permission.resolved.cardId`). */
+  /** Card id (matches `permission.resolved.cardId`); generated per PermissionRequest (the hook carries no tool_use_id). */
   cardId: string;
   /** The tool asking permission, e.g. "Bash". */
   tool: string;
-  /** Human summary of the request (the tool input as one line). */
+  /** Human summary of the request (the tool input as one line, capped). */
   summary: string;
+  /** Epoch ms the request arrived. */
+  requestedAt?: number;
+  /** The raw tool input (already visible in the TUI). */
+  input?: unknown;
 };
 
 /** TUI limits (DESIGN section 4.2 and ADR-0007): one `terminal.output`-style frame holds at most this many base64 bytes; one
  * `terminal.input` frame at most MAX_TERMINAL_INPUT_BYTES; the RingBuffer replay window is TUI_RING_BUFFER_BYTES. */
 export const MAX_TUI_FRAME_BYTES = 256 * 1024;
 export const TUI_RING_BUFFER_BYTES = 1024 * 1024;
+
+/** TUI transcript media (GH-7 plan §2.5): one `user_text.images` data URL is inlined up to this many characters, and a
+ *  page inlines at most TUI_TRANSCRIPT_IMAGE_BUDGET of them; beyond either the existing omitted marker is sent. */
+export const TUI_TRANSCRIPT_IMAGE_INLINE_MAX = 1024 * 1024;
+export const TUI_TRANSCRIPT_IMAGE_BUDGET = 4 * 1024 * 1024;
 
 /** Larger `terminal.input` data (UTF-8 bytes) is refused (`too_large`); the panel sends a big paste in parts. */
 export const MAX_TERMINAL_INPUT_BYTES = 64 * 1024;
