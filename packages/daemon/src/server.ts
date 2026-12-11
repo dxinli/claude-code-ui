@@ -54,7 +54,8 @@ import { CONTINUE_GAP_MS, CONTINUE_PROMPT, createAutoContinue } from "./auto-con
 import { createCompactArchive } from "./compact-archive.ts";
 import { listModels, queuedQuery, type QuestionStore, Session, type SessionSettings, type Transcript } from "./session.ts";
 import { createTerminals } from "./terminals.ts";
-import { createTuiManager } from "./tui-session/manager.ts";
+import { claudeBin } from "./claude-bin.ts";
+import { createTuiManager, type TuiManager } from "./tui-session/manager.ts";
 import { ConfigError, createConfig, runCli, timed, type CliRunner} from "./config.ts";
 import { createPlugins } from "./plugins.ts";
 import { addonAssetHeaders, addonHeaders, createAddons } from "./addons.ts";
@@ -306,6 +307,8 @@ export function createDaemon(opts: {
   sides?: Sides;
   /** GH-523: the sleep inhibitor (keep-awake.ts); none: no keep awake (a side, tests). */
   keepAwake?: KeepAwake;
+  /** Test seam: the TUI Session manager (a fake stands in for tmux and the Attach PTY, C11). */
+  tui?: TuiManager;
   /** GH-612: fs.openExternal. `run` starts the OS command, `editors` lists the installed editors; none (a side, tests without it): the request and the editor list are absent. */
   openExternal?: { run: (c: OpenCommand) => Promise<void>; editors: () => Map<EditorId, Launcher>; /** A daemon in WSL: the Windows form of a path (`wslpath -w`); it opens reveal and default in Windows and trusts its attached Hubs. */ winPath?: (path: string) => Promise<string> };
   /** GH-518: sleep detection (Hub only; a Side runs on the Hub's machine). `everyMs` and `now` are test seams. */
@@ -1784,6 +1787,8 @@ export function createDaemon(opts: {
     // Sessions whose stored data was never seen in this run (no prompt sent, or its first prompt failed before the CLI wrote one).
     for (const s of sessions.values())
       if (!items.has(s.id) && !read().linked.get(s.id)?.ownerId) items.set(s.id, { ...s.info(), title: "New session", lastActivity: s.createdAt, archived: false, transcript: false, ...(!s.live() && { live: false as const }), ...read().links(s.id) });
+    // TUI Sessions merge here only (R15): their cwd surfaces in the project list through the listed rows.
+    for (const row of tui.list()) items.set(row.id, row as unknown as SessionListItem);
     const listed = [...items.values()];
     // Upgrade from "every transcript cwd is a project": the projects with saved claude-ui state stay, once.
     if (!projects.seeded)
@@ -2499,8 +2504,17 @@ export function createDaemon(opts: {
   }, MEM_LOG_MS).unref();
   http.on("close", () => (clearInterval(pinger), clearInterval(lagWatch), clearInterval(memLog)));
 
-  /** The TUI Session manager: this daemon's tmux socket and config file (DESIGN section 7); M0 adds the runtime. */
-  const tui = createTuiManager({ socket: join(privateDir ?? configDir(), "tmux.sock"), configFile: join(configDir(), "tmux.conf") });
+  /** The TUI Session manager: this daemon's tmux socket and config file (DESIGN section 7), gated by the same
+   *  allowlist the sessions and terminals answer through, broadcasting on its own. `opts.tui`: a test seam. */
+  const tui = opts.tui ??
+    createTuiManager({
+      socket: join(privateDir ?? configDir(), "tmux.sock"),
+      configFile: join(configDir(), "tmux.conf"),
+      stateDir: privateDir ?? configDir(),
+      allowed,
+      claudeBin: () => opts.claudeBin ?? claudeBin(),
+      broadcast,
+    });
 
   /** What the areas (area-*.ts) reach of this daemon. Built once, after every closure it names exists. */
   const ctx: DaemonContext = {
@@ -2778,7 +2792,7 @@ export function createDaemon(opts: {
       .catch((e) => console.error("uploads: sweep failed:", e));
   const firstSweep = sweepMs > 0 ? setTimeout(() => void sweepUploads(), opts.uploadSweepFirstMs ?? 60_000).unref() : undefined;
   const sweeper = sweepMs > 0 ? setInterval(() => void sweepUploads(), sweepMs).unref() : undefined;
-  http.on("close", () => (clearInterval(sleepTimer), addons?.close(), backReminders?.stop(), opts.keepAwake?.close(), orchestration.shutdown(), [...mcpRoutes.keys()].forEach(dropMcp), void Promise.all(catalogues.all.map((c) => c.close())), clearInterval(reaper), clearInterval(asideSweeper), clearTimeout(firstSweep), clearInterval(sweeper), perfMon.close(), warmCommit.stop()));
+  http.on("close", () => (clearInterval(sleepTimer), addons?.close(), backReminders?.stop(), opts.keepAwake?.close(), orchestration.shutdown(), [...mcpRoutes.keys()].forEach(dropMcp), void Promise.all(catalogues.all.map((c) => c.close())), clearInterval(reaper), clearInterval(asideSweeper), clearTimeout(firstSweep), clearInterval(sweeper), perfMon.close(), warmCommit.stop(), tui.close()));
   // transcriptCaches: sessions whose parsed transcript the daemon holds (tests). orchestration: its tools (tests).
   return Object.assign(http, {
     accept,
@@ -2792,6 +2806,7 @@ export function createDaemon(opts: {
     stopAll: async () => {
       await Promise.all([...sessions.values()].map((s) => s.close().catch(() => {})));
       await terminals.closeIn(() => true);
+      tui.close();
     },
   });
 }

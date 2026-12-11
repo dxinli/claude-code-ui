@@ -414,19 +414,21 @@ export type ClientMessage = { reqId: string; side?: string } & (
   /** Kills the shell. */
   | { type: "terminal.close"; terminalId: string }
   /** TUI Session mode (docs/terminal-first DESIGN §4): creates a tmux-hosted Claude Code TUI session in `cwd` (an allowlisted
-   * root, Hub machine only). `name`: the session's label; `resume`: "new" (a fresh Claude Session ID) or "last" (resume the
-   * last one in that cwd). The daemon allocates a Session ID and tmux session `ccui_<id>`, starts `claude` in it, and replies
-   * TuiCreateResult (with `terminalId` once Attached). Errors: `tmux_missing` (tmux is not installed), `port_in_use` (its tmux
-   * socket is taken), `cwd_not_allowed` (outside the roots or gone), `session_not_found` (a `resume` named no session),
-   * `already_attached`, `resize_invalid`, `pty_write_failed`, `input_backlog`. `not_implemented`: the M0 runtime is not in
-   * place yet, so creation is refused (the ticket #4 seam; M0 replaces it). */
+   * root, Hub machine only). `name`: the session's label; `resume`: "new" (a fresh Claude Session ID) or omitted; "last" is
+   * `bad_request` until M1's metadata exists. The daemon allocates a Session ID and tmux session `ccui_<sessionId>`, starts
+   * `claude` in it, and replies TuiCreateResult (`terminalId` is `tui:<sessionId>`).
+   * Errors: `claude_missing` (the Claude CLI is not installed), `tmux_missing` (tmux is not installed), `port_in_use` (its
+   * tmux socket is taken), `cwd_not_allowed` (outside the roots or gone), `bad_request` (resume "last"), `tmux_failed`
+   * (any other tmux failure; its message is the user's). */
   | { type: "tui.create"; name: string; cwd: string; resume?: "new" | "last" }
   /** Attachs this connection to the TUI session's Attach PTY (DESIGN §6.2): the daemon registers a listener and snapshots the
-   * RingBuffer under one lock, then replies TuiAttachResult (`scrollback`, then streamed `terminal.output` frames as base64).
-   * Attaching again replaces this connection's listener. Errors: `session_not_found`, `already_attached`, `tmux_missing`. */
+   * RingBuffer in one synchronous step, then sends `tui.attach.result` (its own message shape, with this request's `reqId`);
+   * live `terminal.output` frames (base64) follow on the same socket. Attaching again from the same connection replaces its
+   * listener. Input and size arrive as `terminal.input` / `terminal.resize` for the `tui:` terminal id.
+   * Errors: `session_not_found`. */
   | { type: "tui.attach"; sessionId: string }
-  /** Stops streaming that TUI session to this connection; the session keeps running in tmux (DESIGN §6.2, C3). Reply `{}`;
-   * `session_not_found` when no such session. */
+  /** Stops streaming that TUI session to this connection; the session keeps running in tmux (DESIGN §6.2, C3). Reply `{}`
+   * (idempotent: no `session_not_found` for a session this connection was not attached to). */
   | { type: "tui.detach"; sessionId: string }
   /**
    * Status bar: branch and diff size of `cwd` (a session's cwd, inside the roots).
@@ -1007,12 +1009,12 @@ export type TerminalListResult = { terminals: TerminalInfo[] };
 /** `buffer`: the last output (capped), to replay into a fresh view. */
 export type TerminalAttachResult = { buffer: string };
 
-/** tui.create: the session as created (SessionInfo with `mode: "tui"`, DESIGN section 4.1); `terminalId`: the Attach PTY once
- * Attached, absent until then. Errors: `tmux_missing`, `port_in_use`, `cwd_not_allowed`, `session_not_found`, `already_attached`,
- * `resize_invalid`, `pty_write_failed`, `input_backlog` (see the tui.create comment). */
+/** tui.create: the session as created (SessionInfo with `mode: "tui"`, DESIGN section 4.1); `terminalId` is `tui:<sessionId>`.
+ * Errors: `claude_missing`, `tmux_missing`, `port_in_use`, `cwd_not_allowed`, `bad_request`, `tmux_failed` (see the
+ * tui.create comment). */
 export type TuiCreateResult = { session: SessionInfo & { mode: "tui"; terminalId?: string } };
 /** tui.attach: `sessionId` as sent, `terminalId` for input/resize, `scrollback`: base64 RingBuffer snapshot (see the
- * tui.attach.result comment). Errors: `session_not_found`, `already_attached`, `tmux_missing`. */
+ * tui.attach.result comment). Errors: `session_not_found`. */
 export type TuiAttachResult = { sessionId: string; terminalId: string; scrollback: string };
 
 /** One permission request as the TUI permission flow presents it (DESIGN section 10.1). M2 fills the hook-derived fields;

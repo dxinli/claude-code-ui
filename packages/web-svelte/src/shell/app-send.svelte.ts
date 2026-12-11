@@ -1,6 +1,7 @@
 // Send slice: prompts, optimistic bubbles, /clear queue, configure, respond, first send, the new-session draft (App.tsx 398-408, 448, 461-463, 522-524, 688-691, 762-765, 857-858, 1079-1117, 1119-1143, 1879-1967, 2111-2142, 2387-2392, 2436-2450, 2492-2496, 2987-2999, 3407-3424, 3438-3474, 3895).
+import { basename } from "node:path";
 import { untrack } from "svelte";
-import { ALL_CAPABILITIES, SESSION_MODES, capabilitiesOf, engineCapabilities, engineOf, permissionModesFor, type CreateResult, type DefaultModeResult, type Engine, type FsSearchResult, type PermissionMode, type PromptResult, type RespondResult, type SearchHit, type SessionInfo, type SetModelResult, type UploadResult } from "@claude-ui/protocol";
+import { ALL_CAPABILITIES, SESSION_MODES, capabilitiesOf, engineCapabilities, engineOf, permissionModesFor, type CreateResult, type DefaultModeResult, type Engine, type FsSearchResult, type PermissionMode, type PromptResult, type RespondResult, type SearchHit, type SessionInfo, type SetModelResult, type UploadResult, type SessionListItem } from "@claude-ui/protocol";
 import type { Request } from "@web/client.ts";
 import { clearing } from "@web/clear.ts";
 import { NEW_TAB_DRAFT, saveDraft } from "@web/drafts.ts";
@@ -26,6 +27,7 @@ import { raf, watch } from "./runes.svelte.ts";
 export function createSend(app: App): SendSlice {
   let optimistic = $state.raw<Record<string, Pending[]>>({});
   let draftCwd = $state.raw<string>();
+  // A new session starts in the TUI mode (R16, the draft default); the SDK mode is an explicit pick in the tab.
   let pick = $state.raw<DraftPick>(NEW_DRAFT);
   let defaultMode = $state.raw<PermissionMode>("default");
   let insert = $state.raw<string>();
@@ -282,9 +284,22 @@ export function createSend(app: App): SendSlice {
    * Creates the session in a known project with the chosen start options and sends its first prompt or runs its first bash
    * mode command. Rejects when the session was not created.
    */
+  /** M0: a TUI Session starts in tmux (the real Claude Code TUI in the browser); the typed first
+   *  message is not sent — the user types in the terminal from there on (R16, C1). */
+  async function createTuiSession(cwd: string, first: FirstMessage) {
+    const session = await client().request<{ session: SessionListItem }>({ type: "tui.create", name: basename(cwd), cwd });
+    app.conn.infos = { ...app.conn.infos, [session.session.id]: session.session };
+    void app.conn.refreshList();
+    app.ws.openUi(session.session.id);
+    app.ws.store.dispatch({ type: "created", id: session.session.id });
+    if ("text" in first && first.text) app.ui.setToast(t("tui.createHint"));
+    requestAnimationFrame(() => newPrompt?.focus());
+  }
+
   async function createSession(cwd: string, opts: StartOptions, first: FirstMessage) {
     setError(undefined);
     if (status() !== "connected") throw new Error(`the daemon is ${status()}`);
+    if (opts.sessionMode === "tui") return createTuiSession(cwd, first);
     const key = pendingKey();
     const perfMarks = firstSendMarks();
     // A retry is a new send: only its own failure may say the daemon took the message (the auto-open below waits for that).

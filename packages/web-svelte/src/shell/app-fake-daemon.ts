@@ -14,6 +14,8 @@ export let setStatus: (s: string) => void = () => {};
 export let settingsChanged: (m: unknown) => void = () => {};
 export let slept: (m: unknown) => void = () => {};
 export let planUsage: (u: unknown) => void = () => {};
+/** A TUI broadcast (tui.state, permission, ...) to the app's onTui listener. */
+export let tuiState: (m: unknown) => void = () => {};
 export let accountUsage: (key: string, u: unknown) => void = () => {};
 export const probed: number[] = [];
 
@@ -33,6 +35,7 @@ export function fakeConnect(opts: Opts) {
   emitBatch = opts.onEvents;
   slept = opts.onSlept ?? (() => {});
   planUsage = opts.onPlanUsage ?? (() => {});
+  tuiState = (opts as { onTui?: (m: unknown) => void }).onTui ?? (() => {});
   accountUsage = opts.onAccountUsage ?? (() => {});
   settingsChanged = opts.onSettingsChanged ?? (() => {});
   sessionsChanged = opts.onSessionsChanged ?? (() => {});

@@ -221,6 +221,18 @@ describe("connect", () => {
   });
 });
 
+describe("tui.attach.result", () => {
+  it("resolves the tui.attach request in its own message shape (sessionId, terminalId, scrollback)", async () => {
+    const c = connect({ url, token: "t0k", onEvent: () => {} });
+    await until(() => wss.clients.size === 1);
+    const pending = c.request({ type: "tui.attach", sessionId: "tui-s1" });
+    for (const s of wss.clients)
+      s.send(JSON.stringify({ type: "tui.attach.result", reqId: "1", sessionId: "tui-s1", terminalId: "tui:tui-s1", scrollback: Buffer.from("older\n").toString("base64") }));
+    await expect(pending).resolves.toEqual({ sessionId: "tui-s1", terminalId: "tui:tui-s1", scrollback: Buffer.from("older\n").toString("base64") });
+    c.close();
+  });
+});
+
 describe("redial on wake", () => {
   /** A daemon on its own port: `refuse` makes the upgrade fail like a down daemon (the page sees an error, no open); `/auth` answers 204. */
   async function daemon(onSocket: (s: ServerSocket, n: number) => void = () => {}) {

@@ -19,6 +19,8 @@ export const PAGE_RETRY_MS = 3000;
 export type FollowHost = {
   client(): { request<T>(msg: Request): Promise<T> } | undefined;
   listed(id: string): SessionListItem | undefined;
+  /** The mode of a session known before the first list reply (the row a tab was opened with, the created session's info). */
+  knownMode?(id: string): "sdk" | "tui" | undefined;
   /** The side of the Session's cwd is the local side. */
   isLocal(id: string): boolean;
   shownAs(id: string): "hash" | "aside" | "tab" | undefined;
@@ -123,6 +125,9 @@ export function createSessionFollow(host: FollowHost) {
   // Replays events after the view's last seq, or everything when the daemon restarted (new logEpoch).
   // A Session that is not live in the daemon is rebuilt from its transcript and resumes with the same id on the next prompt.
   async function subscribe(id: string, o: Subscribe = {}): Promise<void> {
+    // A TUI Session has no SDK subscribe (its pane attaches to the Attach PTY): never ask the daemon for one. The
+    // list may not have answered yet, so the mode known at open (the cached row) is read too.
+    if ((host.listed(id)?.mode ?? host.knownMode?.(id)) === "tui") return;
     const { addProject = false, fresh = false, background = false, startAt } = o;
     const view = views[id];
     // A resubscribe while catching: the buffer stays until the new reply (the old feed goes on until the daemon replaces it, and the request may fail).
@@ -436,7 +441,10 @@ export function createSessionFollow(host: FollowHost) {
       const h = host.hashId();
       intent.clear();
       // The hash Session of a page load is only shown, not opened by the user: a removed project stays removed.
-      if (h && !views[h]) settle.push(subscribe(h));
+      // A TUI Session known before the list is never SDK-subscribed; an SDK (or not-yet-known) hash Session subscribes
+      // at once, so its reply can beat the list (the page-load link shows its title then). If the list later names a
+      // TUI row, `gone` keeps it (the unknown_session is expected).
+      if (h && !views[h] && (host.listed(h)?.mode ?? host.knownMode?.(h)) !== "tui") settle.push(subscribe(h));
       // Shown Sessions at once; background views through a small queue.
       // A background view of a Session that is no longer live (idle, not live) is dropped, unless it is unread: the list does not follow it either.
       const live = (id: string) => {

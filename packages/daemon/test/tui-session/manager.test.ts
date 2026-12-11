@@ -1,0 +1,215 @@
+// @module-tag user-visible
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { ServerMessage } from "@claude-ui/protocol";
+import { describe, expect, it, vi } from "vitest";
+import { createTuiManager, type TuiListener, type TuiManagerOptions } from "../../src/tui-session/manager.ts";
+import type { TmuxError, TmuxRunner } from "../../src/tui-session/tmux.ts";
+
+/** The fake runner: records argv, answers tmux probes and canned pane text. */
+const recording = (stdout = "") => {
+  const calls: string[][] = [];
+  const run: TmuxRunner = async (argv) => {
+    calls.push(argv);
+    if (argv[argv.length - 1] === "tmux" || argv[1] === "-V") return { status: 0, stdout: "tmux 3.4\n", stderr: "" };
+    return { status: 0, stdout, stderr: "" };
+  };
+  return { calls, run };
+};
+
+const REAL = mkdtempSync(join(tmpdir(), "tui-real-"));
+const setup = (o: Partial<TuiManagerOptions> = {}) => {
+  const dir = mkdtempSync(join(tmpdir(), "tui-mgr-"));
+  const dir2 = mkdtempSync(join(tmpdir(), "tui-mgr2-"));
+  const broadcasts: ServerMessage[] = [];
+  const pty = {
+    fd: 3,
+    _socket: { destroyed: false },
+    writes: [] as Buffer[],
+    onData: () => {},
+    onExit: (cb?: (code: number) => void) => {
+      if (cb) ptyDeaths.x.push(cb);
+    },
+    resize: () => {},
+    kill: () => {},
+  };
+  const ptyDeaths = { x: [] as ((code: number) => void)[] };
+  const base: TuiManagerOptions = {
+    socket: join(dir, "tmux.sock"),
+    configFile: join(dir, "tmux.conf"),
+    stateDir: dir,
+    allowed: () => REAL,
+    claudeBin: () => process.execPath,
+    // A fake tmux by default: no create may start a real tmux server (C11); a test that records passes its own run.
+    run: recording().run,
+    broadcast: (m) => broadcasts.push(m),
+    spawnPty: vi.fn(() => pty) as never,
+    writeMaster: (_fd, chunk) => ((pty.writes.push(chunk), chunk.length)),
+    makeSource: () => ({ start: () => {}, stop: () => {} }) as never,
+  };
+  const mgr = createTuiManager({ ...base, ...o });
+  return { mgr, calls: recording().calls, broadcasts, pty, dir, ptyDeaths };
+};
+
+describe("tui.create sequence (DESIGN section 6.1)", () => {
+  it("runs config, new-session, mkfifo, pipe-pane, session options, capture seed, then the Attach PTY", async () => {
+    const r = recording();
+    const { mgr } = setup({ run: r.run });
+    const created = await mgr.create({ cwd: REAL, name: "demo" });
+    expect(created).toMatchObject({
+      session: {
+        id: expect.any(String),
+        cwd: REAL,
+        state: "running",
+        model: "default",
+        permissionMode: "default",
+        effort: "default",
+        mode: "tui",
+        permissionModes: [],
+        terminalId: expect.stringMatching(/^tui:/),
+        title: "demo",
+        live: true,
+      },
+    });
+    // The argv order: config first, the session on the private socket with the quoted start command, the FIFO and
+    // pipe-pane next, session options, then the capture backfill.
+    expect(r.calls.some((c) => c.includes("new-session"))).toBe(true);
+    const newSession = r.calls.find((c) => c.includes("new-session"))!;
+    expect(newSession.slice(0, 8)).toEqual(["tmux", "-S", expect.stringContaining("tmux.sock"), "-f", expect.stringContaining("tmux.conf"), "new-session", "-d", "-s"]);
+    expect(newSession[newSession.length - 1]).toContain("exec");
+    expect(newSession[newSession.length - 1]).toContain("--session-id");
+    const pipe = r.calls.find((c) => c.includes("pipe-pane"))!;
+    expect(pipe[pipe.length - 1]).toContain(".fifo");
+    expect(r.calls.some((c) => c.includes("set"))).toBe(true);
+    expect(r.calls.some((c) => c.includes("capture-pane"))).toBe(true);
+  });
+
+  it("refuses resume: \"last\" until M1 metadata exists, and answers tmux_missing", async () => {
+    const { mgr } = setup();
+    const refused = await mgr.create({ cwd: REAL, name: "demo", resume: "last" });
+    expect(refused).toEqual({ code: "bad_request", message: expect.any(String) });
+    const missing = setup({ run: async () => ({ status: 127, stdout: "", stderr: "not found" }) });
+    const gone = await missing.mgr.create({ cwd: REAL, name: "demo" });
+    expect(gone).toEqual({ code: "tmux_missing", message: expect.any(String) });
+  });
+
+  it("refuses a cwd outside the roots", async () => {
+    const { mgr } = setup({ allowed: () => undefined });
+    const gone = await mgr.create({ cwd: "/etc", name: "demo" });
+    expect(gone).toEqual({ code: "cwd_not_allowed", message: expect.any(String) });
+  });
+});
+
+describe("registry, attach and the tui: terminal routing", () => {
+  it("a created session attaches atomically and detaches; the tmux session is not touched", async () => {
+    const r = recording();
+    const { mgr } = setup({ run: r.run });
+    await mgr.create({ cwd: REAL, name: "demo" });
+    const records = mgr.list();
+    expect(records.length).toBeGreaterThanOrEqual(1);
+    const id = records[0]!.id;
+    const seen: string[] = [];
+    const l: TuiListener = { onOutput: (d) => seen.push(d) };
+    const attached = mgr.attach(id, {}, l);
+    expect(attached && "scrollback" in attached ? attached.scrollback : undefined).toBe("");
+    mgr.detach(id, {});
+    // terminal.id routes input and resize into the Attach PTY of that session.
+    const term = mgr.terminal(`tui:${id}`);
+    expect(term?.sessionId).toBe(id);
+    expect(term?.write("k")).toBeUndefined();
+    expect(term?.resize(80, 24)).toBeUndefined();
+    expect(mgr.terminal("11111111-2222-3333-4444-555555555555")).toBeUndefined();
+  });
+
+  it("attach of an unknown session is session_not_found", () => {
+    const { mgr } = setup();
+    expect(mgr.attach("nope", {}, { onOutput: () => {} })).toEqual({ code: "session_not_found", message: expect.any(String) });
+  });
+
+  it("list rows carry the mode for the protocol merge, live and the cwd", async () => {
+    const { mgr } = setup();
+    await mgr.create({ cwd: REAL, name: "demo" });
+    const row = mgr.list()[0]!;
+    expect(row.mode).toBe("tui");
+    expect(row.live).toBe(true);
+    expect(row.cwd).toBe(REAL);
+    expect(row.archived).toBe(false);
+    expect(row.transcript).toBe(false);
+  });
+});
+
+describe("state and teardown", () => {
+  it("broadcasts tui.state running on create and sessions.changed once", async () => {
+    const { mgr, broadcasts } = setup();
+    await mgr.create({ cwd: REAL, name: "demo" });
+    expect(broadcasts.some((m) => m.type === "tui.state" && (m as { state: string }).state === "running")).toBe(true);
+    expect(broadcasts.filter((m) => m.type === "sessions.changed").length).toBe(1);
+  });
+
+  it("close stops the pollers; it never kills tmux", async () => {
+    const r = recording();
+    const { mgr, pty } = setup({ run: r.run });
+    await mgr.create({ cwd: REAL, name: "demo" });
+    mgr.close();
+    expect(pty).toBeTruthy();
+    // No kill-session in the recorded commands.
+    expect(r.calls.every((c) => c[1] !== "kill-session")).toBe(true);
+  });
+});
+
+describe("SHOULD-FIX regressions (manager)", () => {
+  it("the full ccui_<sessionId> name and the capture-pane backfill seeded into the ring", async () => {
+    const r = recording("BACKFILL-TEXT");
+    const { mgr } = setup({ run: r.run });
+    const created = await mgr.create({ cwd: REAL, name: "demo" });
+    const id = (created as { session: { id: string } }).session.id;
+    // DESIGN section 7: the tmux name is the whole session id (M1's reconcile maps it unambiguously).
+    expect(r.calls.some((c) => c.includes(`ccui_${id}`))).toBe(true);
+    const attached = mgr.attach(id, {}, { onOutput: () => {} });
+    expect(Buffer.from((attached as { scrollback: string }).scrollback, "base64").toString("utf8")).toBe("BACKFILL-TEXT");
+  });
+
+  it("a second Attach PTY death marks the session exited (while tmux is alive)", async () => {
+    const { mgr, broadcasts, ptyDeaths } = setup();
+    const created = await mgr.create({ cwd: REAL, name: "demo" });
+    const id = (created as { session: { id: string } }).session.id;
+    ptyDeaths.x.forEach((cb) => cb(1));
+    await new Promise((res) => setTimeout(res, 0));
+    ptyDeaths.x.forEach((cb) => cb(1));
+    expect(broadcasts.some((m) => m.type === "tui.state" && (m as { state: string }).state === "exited")).toBe(true);
+    expect(mgr.list()[0]!.state).toBe("idle"); // exited is the idle base state in M0's row
+  });
+
+  it("re-attach by the same owner replaces its listener; detach leaves none", async () => {
+    const { mgr } = setup();
+    const created = await mgr.create({ cwd: REAL, name: "demo" });
+    const id = (created as { session: { id: string } }).session.id;
+    const owner = {};
+    const first: string[] = [];
+    const second: string[] = [];
+    mgr.attach(id, owner, { onOutput: (d) => first.push(d) });
+    mgr.attach(id, owner, { onOutput: (d) => second.push(d) });
+    mgr.onFifoChunk(id, Buffer.from("x"));
+    expect(first).toEqual([]); // the old listener is gone
+    expect(second).toEqual([Buffer.from("x").toString("base64")]);
+    mgr.detach(id, owner);
+    mgr.onFifoChunk(id, Buffer.from("y"));
+    expect(second).toEqual([Buffer.from("x").toString("base64")]);
+  });
+
+  it("a partial failure after new-session kills the tmux session before answering the error", async () => {
+    const calls: string[][] = [];
+    const run: TmuxRunner = async (argv) => {
+      calls.push(argv);
+      // pipe-pane fails: the session exists, the FIFO does not get wired.
+      if (argv.includes("pipe-pane")) return { status: 1, stdout: "", stderr: "boom" };
+      return { status: 0, stdout: "", stderr: "" };
+    };
+    const { mgr } = setup({ run });
+    const res = await mgr.create({ cwd: REAL, name: "demo" });
+    expect(res).toMatchObject({ code: expect.any(String) });
+    expect(calls.some((c) => c.includes("kill-session"))).toBe(true);
+    expect(mgr.list()).toEqual([]);
+  });
+});

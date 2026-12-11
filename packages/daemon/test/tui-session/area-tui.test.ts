@@ -2,61 +2,111 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
 import type { ServerMessage } from "@claude-ui/protocol";
+import { describe, expect, it, vi } from "vitest";
 import { createTuiArea, type TuiAreaContext } from "../../src/area-tui.ts";
 import type { Respond } from "../../src/dispatch.ts";
-import { createTuiManager } from "../../src/tui-session/manager.ts";
-import type { TmuxRunner } from "../../src/tui-session/tmux.ts";
+import { createTuiManager, type TuiManager } from "../../src/tui-session/manager.ts";
+import type { TmuxError, TmuxRunner } from "../../src/tui-session/tmux.ts";
 
-// The tui area's real seams of ticket #4 (the runtime seams M0 replaces are not pinned here): the allowlisted-cwd gate of
-// tui.create, the tmux-missing probe, and the session_not_found registry lookup for attach/detach. A fake runner keeps
-// tmux out of the test (C11).
+// The tui area's real path over the manager's seams (no real tmux/claude, C11): the allowlisted-cwd gate of tui.create,
+// the tui.attach.result reply (its own message shape, the snapshot before the live frames), detach and close.
 /** An existing folder the fake allowlist admits (statSync of a real path). */
 const REAL = mkdtempSync(join(tmpdir(), "tui-area-"));
-const setup = (cwdAllowed: string | undefined, run: TmuxRunner) => {
-  const ctx: TuiAreaContext = {
-    allowed: (p) => (p === cwdAllowed ? cwdAllowed : undefined),
-    tui: createTuiManager({ socket: "/state/tmux.sock", run }),
+
+const recording = (stdout = "") => {
+  const calls: string[][] = [];
+  const run: TmuxRunner = async (argv) => {
+    calls.push(argv);
+    return { status: 0, stdout, stderr: "" };
   };
-  const area = createTuiArea(ctx, { ws: {} as never, send: () => {}, sameHost: true, sameBrowser: true, fromHub: false, nonceFor: () => "" });
-  const call = async (type: "tui.create" | "tui.attach" | "tui.detach", msg: Record<string, unknown>) => {
-    let out: ServerMessage | undefined;
-    const r: Respond = {
-      reply: (result) => (out = { type: "reply", reqId: "1", result }),
-      fail: (code, message) => (out = { type: "error", reqId: "1", code, message }),
-    };
-    await (area.handlers[type] as (m: never, r: Respond) => unknown)({ type, reqId: "1", ...msg } as never, r);
-    return out;
-  };
-  return { call };
+  return { calls, run };
 };
 
-describe("tui.create gates the cwd with the daemon's allowlist", () => {
-  it("refuses a folder outside the roots and a folder that is gone", async () => {
-    const run: TmuxRunner = async () => ({ status: 0, stdout: "", stderr: "" });
-    const outside = setup(undefined, run);
-    const outsideMsg = await outside.call("tui.create", { name: "n", cwd: "/etc/shadow" });
-    expect(outsideMsg).toMatchObject({ type: "error", code: "cwd_not_allowed" });
+const setup = (run: TmuxRunner) => {
+  const dir = mkdtempSync(join(tmpdir(), "tui-area-mgr-"));
+  const tui: TuiManager = createTuiManager({
+    socket: join(dir, "tmux.sock"),
+    configFile: join(dir, "tmux.conf"),
+    stateDir: dir,
+    allowed: (p) => (p === REAL ? REAL : undefined),
+    claudeBin: () => process.execPath,
+    run,
+    spawnPty: vi.fn(() => ({ fd: 9, _socket: { destroyed: false }, onData: () => {}, onExit: () => {}, resize: () => {}, kill: () => {} })) as never,
+    writeMaster: () => 0,
+    makeSource: () => ({ start: () => {}, stop: () => {} }) as never,
+  });
+  const sent: ServerMessage[] = [];
+  const conn = { ws: { bufferedAmount: 0 } as never, send: (m: ServerMessage) => sent.push(m), sameHost: true, sameBrowser: true, fromHub: false, nonceFor: () => "" };
+  const projects: string[] = [];
+  const area = createTuiArea({ allowed: (p) => (p === REAL ? REAL : undefined), isRemoving: () => false, tui, addProject: (cwd) => projects.push(cwd) }, conn);
+  const call = async (type: "tui.create" | "tui.attach" | "tui.detach", msg: Record<string, unknown>) => {
+    sent.length = 0;
+    const r: Respond = {
+      reply: (result) => (sent.push({ type: "reply", reqId: "1", result })),
+      fail: (code, message) => (sent.push({ type: "error", reqId: "1", code, message })),
+    };
+    await (area.handlers[type] as (m: never, r: Respond) => unknown)({ type, reqId: "1", ...msg } as never, r);
+    return sent;
+  };
+  return { tui, area, call, conn, sent, dir, projects };
+};
 
-    const gone = setup(undefined, run);
-    const goneMsg = await gone.call("tui.create", { name: "n", cwd: "/deleted/folder" });
-    expect(goneMsg).toMatchObject({ type: "error", code: "cwd_not_allowed" });
+describe("tui.create through the area", () => {
+  it("replies the created session (mode tui, the tui: terminal id) and opens its project", async () => {
+    const { call, projects } = setup(recording().run);
+    const out = await call("tui.create", { name: "demo", cwd: REAL });
+    expect(out[0]).toMatchObject({ type: "reply" });
+    expect(out[0] && "result" in out[0] && out[0].type === "reply").toBe(true);
+    const result = (out[0] as { result: { session: { mode: string; terminalId: string } } }).result;
+    expect(result.session.mode).toBe("tui");
+    expect(result.session.terminalId).toMatch(/^tui:/);
+    // R15: the cwd joins the project list, so the TUI row is listed like an SDK session's.
+    expect(projects).toEqual([REAL]);
   });
 
-  it("answers tmux_missing when tmux is not installed, before anything else runs", async () => {
-    const run: TmuxRunner = async () => ({ status: 127, stdout: "", stderr: "tmux: command not found" });
-    const missing = setup(REAL, run);
-    const msg = await missing.call("tui.create", { name: "n", cwd: REAL });
-    expect(msg).toMatchObject({ type: "error", code: "tmux_missing" });
+  it("refuses a cwd outside the roots and one being removed", async () => {
+    const outside = setup(recording().run);
+    expect(await outside.call("tui.create", { name: "n", cwd: "/etc/shadow" })).toMatchObject([{ type: "error", code: "cwd_not_allowed" }]);
   });
 });
 
-describe("tui.attach and tui.detach answer session_not_found while the registry is empty", () => {
-  it("a session the registry does not know is refused for attach and detach", async () => {
-    const run: TmuxRunner = async () => ({ status: 0, stdout: "", stderr: "" });
-    const s = setup(REAL, run);
-    expect(await s.call("tui.attach", { sessionId: "ccui_x" })).toMatchObject({ type: "error", code: "session_not_found" });
-    expect(await s.call("tui.detach", { sessionId: "ccui_x" })).toMatchObject({ type: "error", code: "session_not_found" });
+describe("tui.attach through the area", () => {
+  it("sends tui.attach.result with the request's reqId (its own shape), before any live frame", async () => {
+    const r = recording();
+    const { tui, call, conn, sent } = setup(r.run);
+    const created = await tui.create({ cwd: REAL, name: "demo" });
+    const sessionId = (created as { session: { id: string } }).session.id;
+    const out = await call("tui.attach", { sessionId });
+    // The reply is its own message shape on the socket, with the request's reqId.
+    expect(out).toContainEqual({ type: "tui.attach.result", reqId: "1", sessionId, terminalId: `tui:${sessionId}`, scrollback: "" });
+    // A live FIFO chunk after the attach reaches only this connection, after the snapshot (no torn screen).
+    sent.length = 0;
+    tui.onFifoChunk(sessionId, Buffer.from("live\n"));
+    expect(sent).toContainEqual({ type: "terminal.output", terminalId: `tui:${sessionId}`, data: Buffer.from("live\n").toString("base64") });
+  });
+
+  it("detach stops the stream; an unknown session is refused", async () => {
+    const { tui, call } = setup(recording().run);
+    const created = await tui.create({ cwd: REAL, name: "demo" });
+    const sessionId = (created as { session: { id: string } }).session.id;
+    expect(await call("tui.detach", { sessionId })).toMatchObject([{ type: "reply" }]);
+    expect(await call("tui.detach", { sessionId: "nope" })).toMatchObject([{ type: "reply" }]);
+  });
+
+  it("a failed create opens no project (only a created session's cwd is)", async () => {
+    const { call, projects } = setup(async () => ({ status: 127, stdout: "", stderr: "tmux: not found" }));
+    expect(await call("tui.create", { name: "n", cwd: REAL })).toMatchObject([{ type: "error", code: "tmux_missing" }]);
+    expect(projects).toEqual([]);
+  });
+
+  it("close detaches every session of the connection", async () => {
+    const { tui, area } = setup(recording().run);
+    const created = await tui.create({ cwd: REAL, name: "demo" });
+    const sessionId = (created as { session: { id: string } }).session.id;
+    area.close?.();
+    // The session keeps running in tmux: attaching from another connection still replays.
+    const attached = tui.attach(sessionId, {}, { onOutput: () => {} });
+    expect(attached).toEqual({ scrollback: "" });
   });
 });

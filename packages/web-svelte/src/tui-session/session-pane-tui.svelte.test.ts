@@ -1,0 +1,220 @@
+// @module-tag user-visible
+import { afterEach, expect, it, vi } from "vitest";
+import { act, createRoot, settle } from "@/lib/test-root.svelte.ts";
+import type { ServerMessage, SessionInfo } from "@claude-ui/protocol";
+import SessionPaneTui from "./session-pane-tui.svelte";
+
+// The TUI pane's wire path (the shared xterm view with the TUI callbacks): attach on mount and every reconnect,
+// reset then replay the base64 snapshot, live frames decoded, input through terminal.input with the tui: id,
+// resize only while active, detach on unmount.
+
+const xterm = vi.hoisted(() => ({ all: [] as FakeTerm[] }));
+type FakeTerm = {
+  written: string[];
+  resets: number;
+  cols: number;
+  rows: number;
+  selection: string;
+  viewportY: number;
+  mouse: string;
+  pasted: string[];
+  onSel?: () => void;
+  onScroll?: () => void;
+  data?: (d: string) => void;
+  resize?: (s: { cols: number; rows: number }) => void;
+  key?: (e: KeyboardEvent) => boolean;
+  disposed: boolean;
+  parent?: HTMLElement;
+  focused: number;
+  fontSets: string[];
+  options?: { fontFamily?: string };
+};
+vi.mock("@xterm/xterm", () => ({
+  Terminal: class {
+    t: FakeTerm = { written: [], resets: 0, cols: 80, rows: 24, selection: "", viewportY: 0, mouse: "none", pasted: [], disposed: false, focused: 0, fontSets: [] };
+    options: { fontFamily?: string };
+    constructor(options: { fontFamily?: string } = {}) {
+      this.t.options = options;
+      const t = this.t;
+      this.options = new Proxy(options, { set: (o, k, v) => (k === "fontFamily" && t.fontSets.push(v), Reflect.set(o, k, v)) });
+      xterm.all.push(this.t);
+    }
+    get cols() { return this.t.cols; }
+    get rows() { return this.t.rows; }
+    get element() { return this.t.parent; }
+    loadAddon() {}
+    open(parent: HTMLElement) {
+      this.t.parent = parent;
+      if (!parent.querySelector(".xterm-screen")) parent.append(Object.assign(document.createElement("div"), { className: "xterm-screen" }));
+    }
+    focus() { if (this.t.parent) this.t.focused++; }
+    write(d: string) { this.t.written.push(d); }
+    reset() { this.t.resets++; this.t.written = []; }
+    get buffer() { return { active: { viewportY: this.t.viewportY, cursorX: 2, cursorY: 1, baseY: 0 } }; }
+    get modes() { return { mouseTrackingMode: this.t.mouse }; }
+    getSelectionPosition() { return this.t.selection ? { start: { x: 0, y: 0 }, end: { x: 5, y: 3 } } : undefined; }
+    onSelectionChange(f: () => void) { this.t.onSel = f; }
+    onScroll(f: () => void) { this.t.onScroll = f; }
+    paste(s: string) { this.t.pasted.push(s); }
+    getSelection() { return this.t.selection; }
+    hasSelection() { return this.t.selection !== ""; }
+    onData(f: (d: string) => void) { this.t.data = f; }
+    onResize(f: (s: { cols: number; rows: number }) => void) { this.t.resize = f; }
+    attachCustomKeyEventHandler(f: (e: KeyboardEvent) => boolean) { this.t.key = f; }
+    dispose() { this.t.disposed = true; }
+  },
+}));
+vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
+
+Object.defineProperty(HTMLElement.prototype, "offsetParent", { get: function () { return document.body; } });
+const size = { w: 100 };
+Object.defineProperty(HTMLElement.prototype, "clientWidth", { get: () => size.w });
+Object.defineProperty(HTMLElement.prototype, "clientHeight", { get: () => 100 });
+window.matchMedia = ((query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} })) as never;
+
+const el = document.createElement("div");
+document.body.append(el);
+const root = createRoot(el);
+afterEach(async () => {
+  await act(() => root.render(null));
+  await settle();
+  xterm.all = [];
+});
+
+const session: SessionInfo = {
+  id: "tui-s1",
+  cwd: "/repo",
+  state: "running",
+  model: "default",
+  permissionMode: "default",
+  effort: "default",
+  mode: "tui",
+  terminalId: "tui:tui-s1",
+  permissionModes: [],
+};
+
+/** Fake client: records requests, answers tui.attach, drives the terminal.output listener. */
+const fakeClient = () => {
+  const sent: Record<string, unknown>[] = [];
+  const listeners = new Set<(m: ServerMessage) => void>();
+  const request = vi.fn(async (m: { type: string; sessionId?: string }) => {
+    if (m.type === "tui.attach") return { sessionId: m.sessionId, terminalId: `tui:${m.sessionId}`, scrollback: Buffer.from("older\n").toString("base64") };
+    sent.push(m);
+    return {};
+  });
+  const onTerminal = (l: (m: ServerMessage) => void) => (listeners.add(l), () => void listeners.delete(l));
+  const emit = (m: ServerMessage) => listeners.forEach((l) => l(m));
+  return { request, onTerminal, sent: () => sent, emit } as unknown as {
+    request: (m: { type: string; sessionId?: string }) => Promise<unknown>;
+    onTerminal: (l: (m: ServerMessage) => void) => () => void;
+    sent: () => Record<string, unknown>[];
+    emit: (m: ServerMessage) => void;
+  };
+};
+
+const flush = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
+const render = (client: ReturnType<typeof fakeClient>, status: "connected" | "reconnecting" = "connected", active = true) =>
+  act(async () =>
+    root.render(SessionPaneTui, {
+      id: "tui-s1",
+      s: session,
+      client: client as never,
+      status,
+      tuiState: { state: "running", attached: true },
+      active,
+      onCloseTab: () => {},
+    }),
+  );
+/** The decoded bytes of `text`, as xterm.write receives them (a Uint8Array of the raw bytes). */
+const bytes = (text: string) => new Uint8Array(Buffer.from(text));
+/** One raw byte sequence, as xterm.write receives it. */
+const raw = (...n: number[]) => new Uint8Array(n);
+
+it("attaches on mount: reset then the decoded snapshot, then live frames decoded", async () => {
+  const c = fakeClient();
+  await render(c);
+  await flush();
+  expect(c.request).toHaveBeenCalledWith(expect.objectContaining({ type: "tui.attach", sessionId: "tui-s1" }));
+  const t = xterm.all[0]!;
+  // The snapshot is base64 on the wire: xterm.write sees the decoded bytes, not the base64 text.
+  expect(t.resets).toBe(1);
+  expect(t.written).toEqual([bytes("older\n")]);
+  // A live frame after the replay lands decoded too.
+  c.emit({ type: "terminal.output", terminalId: "tui:tui-s1", data: Buffer.from("live\n").toString("base64") } as never);
+  await settle();
+  expect(t.written).toEqual([bytes("older\n"), bytes("live\n")]);
+  // Non-ASCII bytes are written as they are: xterm reads a string as UTF-16 code points (C8), so the wire bytes
+  // (CJK, an emoji, a lone 0xff) must reach it untouched.
+  c.emit({ type: "terminal.output", terminalId: `tui:tui-s1`, data: Buffer.concat([Buffer.from("你好🎉"), Buffer.from([0xff])]).toString("base64") } as never);
+  await settle();
+  expect(t.written[2]).toEqual(new Uint8Array(Buffer.concat([Buffer.from("你好🎉"), Buffer.from([0xff])])));
+  expect(t.written[2]![0]).toBe(0xe4); // the CJK lead byte, not U+00E4 as a string would make it
+  expect(t.written[2]![t.written[2]!.length - 1]).toBe(0xff); // the lone 0xff is not U+FFFD
+});
+
+it("a refused attach surfaces its error in the header", async () => {
+  const c = fakeClient();
+  c.request = vi.fn(async () => {
+    throw Object.assign(new Error("no TUI session tui-s1"), { code: "session_not_found" });
+  });
+  await render(c);
+  await flush();
+  expect(el.querySelector("[data-testid=tui-session-error]")?.textContent).toBe("no TUI session tui-s1");
+});
+
+it("sends typed input through terminal.input with the tui: id, and errors surface in the header", async () => {
+  const c = fakeClient();
+  await render(c);
+  await flush();
+  xterm.all[0]!.data!("hi\r");
+  await settle();
+  expect(c.sent()).toEqual([expect.objectContaining({ type: "terminal.input", terminalId: "tui:tui-s1", data: "hi\r" })]);
+  // A refused input (input_backlog) shows in the header's error line.
+  const failed = fakeClient();
+  failed.request = vi.fn(async (m: { type: string }) => {
+    if (m.type === "tui.attach") return { sessionId: "tui-s1", terminalId: "tui:tui-s1", scrollback: "" };
+    throw Object.assign(new Error("the shell has not read"), { code: "input_backlog" });
+  });
+  await render(failed);
+  await flush();
+  xterm.all[0]!.data!("x");
+  await settle();
+  expect(el.querySelector("[data-testid=tui-session-error]")?.textContent).toBe("the shell has not read");
+});
+
+it("resize goes out only while the tab is active (focusedOnly, C4)", async () => {
+  const c = fakeClient();
+  await render(c, "connected", true);
+  await flush();
+  xterm.all[0]!.resize?.({ cols: 100, rows: 40 });
+  await settle();
+  expect(c.sent()).toEqual([expect.objectContaining({ type: "terminal.resize", terminalId: "tui:tui-s1", cols: 100, rows: 40 })]);
+
+  const inactive = fakeClient();
+  await render(inactive, "connected", false);
+  await flush();
+  xterm.all[0]!.resize?.({ cols: 120, rows: 36 });
+  await settle();
+  expect(inactive.sent()).toEqual([]);
+});
+
+it("detaches on unmount; the tmux session keeps running (detach, not close)", async () => {
+  const c = fakeClient();
+  await render(c);
+  await flush();
+  await act(() => root.render(null));
+  await settle();
+  expect(c.sent()).toContainEqual(expect.objectContaining({ type: "tui.detach", sessionId: "tui-s1" }));
+  expect(xterm.all[0]!.disposed).toBe(true);
+});
+
+it("re-attaches on reconnect (replay semantics: clear then replay)", async () => {
+  const c = fakeClient();
+  await render(c, "reconnecting");
+  await flush();
+  expect(c.sent()).toEqual([]); // no attach while the connection is down
+  await render(c, "connected");
+  await flush();
+  expect(c.request).toHaveBeenCalledWith(expect.objectContaining({ type: "tui.attach", sessionId: "tui-s1" }));
+  expect(xterm.all[0]!.written).toEqual([bytes("older\n")]);
+});

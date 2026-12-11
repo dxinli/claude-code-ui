@@ -106,6 +106,9 @@ export function createConn(app: App): ConnSlice {
   const follows = createSessionFollow({
     client: () => client,
     listed: (id) => list.find((s) => s.id === id),
+    // The mode known before the list answers (the row a tab was opened with, the created session's info): a TUI
+    // Session is never an SDK subscribe.
+    knownMode: (id) => infos[id]?.mode ?? list.find((s) => s.id === id)?.mode,
     isLocal: (id) => (sideOf.sideOf(list.find((x) => x.id === id)?.cwd ?? infos[id]?.cwd ?? "") ?? LOCAL_SIDE) === LOCAL_SIDE,
     shownAs: (id) => (hashId() === id ? "hash" : app.asides.asides.some((a) => a.id === id) ? "aside" : app.ws.store.get().tabs.includes(id) ? "tab" : undefined),
     hashId: () => hashId(),
@@ -119,7 +122,15 @@ export function createConn(app: App): ConnSlice {
     refreshList: () => refreshList(),
     replied: (id, r) => followReplied(id, r),
     dropped: (id) => followDropped(id),
-    gone: (id) => forget(id),
+    // A hash page load of a TUI Session can subscribe before the list names it: never forget a row the fresh list
+    // still shows as TUI (it has no SDK session, the unknown_session is expected).
+    gone: (id) => {
+      const mode = () => infos[id]?.mode ?? list.find((s) => s.id === id)?.mode;
+      if (mode() === "tui") return;
+      void refreshList().then(() => {
+        if (mode() !== "tui") forget(id);
+      });
+    },
     failed: (ids, message) => followFailed(ids, message),
     error: (message) => (error = message),
   });
@@ -231,6 +242,11 @@ export function createConn(app: App): ConnSlice {
 
   /** `deleted`: removed on purpose (this or another tab), so no "no longer exists" error. */
   function forget(sessionId: string, deleted = false) {
+    // A TUI Session's state follows its row: a forgotten one leaves no stale tui.state entry.
+    if (tuiStates[sessionId]) {
+      const { [sessionId]: _gone, ...rest } = tuiStates;
+      tuiStates = rest;
+    }
     // Gone from the daemon: nothing of it stays in the view cache.
     app.cache.remove(sessionId);
     // An Aside deleted elsewhere (another tab closed it): its popup goes.

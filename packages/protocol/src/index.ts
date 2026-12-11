@@ -19,6 +19,7 @@ export * from "./node-min.ts";
 export * from "./ssh-command.ts";
 export * from "./editor-command.ts";
 export * from "./git-argv.ts";
+export * from "./tui.ts";
 export * from "./question-input.ts";
 export * from "./mentions.ts";
 export * from "./inline-notice.ts";

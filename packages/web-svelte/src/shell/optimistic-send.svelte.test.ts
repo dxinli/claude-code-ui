@@ -29,6 +29,11 @@ async function type(text: string) {
   box().dispatchEvent(new Event("input", { bubbles: true }));
   await settle(0);
 }
+/** The new-session tab defaults to the TUI mode (R16): pick SDK to exercise the SDK first-send journey. */
+const pickSdk = async () => {
+  document.querySelector('[data-testid="session-mode-sdk"]')!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  await settle(0);
+};
 const enter = async () => {
   box().dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter" }));
   await settle(0);
@@ -42,7 +47,8 @@ const mountPage = async (hash: string) => {
 beforeEach(() => {
   resetFakeDaemon();
   localStorage.clear();
-  Object.assign(replies, {
+  // The new-session tab defaults to the TUI mode (R16): these tests take the SDK first-send journey.
+  localStorage.setItem("claude-ui.draft.new", JSON.stringify({ sessionMode: "sdk" }));  Object.assign(replies, {
     "session.list": { sessions: [], projects: ["/p/demo"] },
     "models.list": { models: [] },
     "session.defaultMode": { mode: "default" },
@@ -58,6 +64,7 @@ describe("first prompt", () => {
     replies["session.create"] = () => create.promise;
     await mountPage("#new");
     await type("hello");
+    await pickSdk();
     await enter();
     const card = one('[data-testid="starting-session"]')!;
     expect(card).toBeTruthy();
@@ -75,6 +82,7 @@ describe("first prompt", () => {
     replies["session.create"] = () => defer<unknown>().promise;
     await mountPage("#new");
     await type("**hi**");
+    await pickSdk();
     await enter();
     expect(one('[data-testid="user-message"][data-pending] [data-streamdown="strong"]')?.textContent).toBe("hi");
   });
@@ -88,6 +96,7 @@ describe("first prompt", () => {
     replies["session.subscribe"] = () => subscribe.promise;
     await mountPage("#new");
     await type("hello");
+    await pickSdk();
     await enter();
     // Created: listed (so subscribed) before the prompt is taken.
     replies["session.list"] = { sessions: [item(NEW, "New session", false)], projects: ["/p/demo"] };
@@ -115,6 +124,7 @@ describe("first prompt", () => {
     replies["session.prompt"] = () => Promise.reject(new Error("boom"));
     await mountPage("#new");
     await type("hello");
+    await pickSdk();
     await enter();
     await settle();
     expect(visible('[data-testid="starting-session"]')).toHaveLength(0);
@@ -131,12 +141,14 @@ describe("first prompt", () => {
     replies["session.subscribe"] = { logEpoch: "e1", seq: 0, session: info, title: "New session" };
     await mountPage("#new");
     await type("hello");
+    await pickSdk();
     await enter();
     await settle();
     expect(one('[data-testid="prompt-error"]')?.textContent).toContain("The daemon did not answer");
     expect(box().value).toBe("hello");
     expect(probed).toHaveLength(1);
     replies["session.list"] = { sessions: [item(NEW, "New session", false)], projects: ["/p/demo"] };
+    await pickSdk();
     await enter();
     await settle();
     const creates = sent.filter((m) => m.type === "session.create");
@@ -154,6 +166,7 @@ describe("first prompt", () => {
     replies["session.list"] = { sessions: [item(NEW, "New session", false)], projects: ["/p/demo"] };
     await mountPage("#new");
     await type("hello");
+    await pickSdk();
     await enter();
     await settle();
     expect(box().value).toBe("hello");
@@ -173,6 +186,7 @@ describe("first prompt", () => {
     replies["settings.get"] = { settings: { orchestration: {}, performance: { monitor: true } } };
     await mountPage("#new");
     await type("hello");
+    await pickSdk();
     await enter();
     await settle(100);
     const reports = sent.filter((m) => m.type === "perf.client");
@@ -190,6 +204,7 @@ describe("first prompt", () => {
     replies["settings.get"] = { settings: { orchestration: {}, performance: { monitor: false } } };
     await mountPage("#new");
     await type("hello");
+    await pickSdk();
     await enter();
     await settle(100);
     expect(sent.filter((m) => m.type === "perf.client")).toHaveLength(0);
