@@ -240,9 +240,11 @@ describe("restart of an exited TUI Session (DESIGN section 5)", () => {
     button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     await settle();
     expect(c.sent()).toContainEqual(expect.objectContaining({ type: "tui.restart", sessionId: "tui-s1" }));
-    // Success re-attaches the same xterm (reset + the new conversation's replay).
-    expect(attaches(c)).toBe(before + 1);
+    // One attach path only: the running frame (not the reply) re-attaches the same xterm.
+    expect(attaches(c)).toBe(before);
+    await render(c, "connected", true, { state: "running" });
     await flush();
+    expect(attaches(c)).toBeGreaterThan(before); // the running frame re-attaches (the reply alone did not)
     // The same xterm keeps the pane: it attaches again and replays (the fake answers an empty snapshot, so no reset).
     expect(xterm.all).toHaveLength(1);
   });

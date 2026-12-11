@@ -213,3 +213,24 @@ describe("a TUI Session that exited", () => {
     expect(document.querySelector('[data-testid="tui-session-restart"]')).toBeFalsy();
   });
 });
+
+describe("an exited TUI Session after a page load (M1 review #2)", () => {
+  it("takes the base state from the list row and shows Restart without a tui.state frame", async () => {
+    // The daemon restart case: reconcile sends no per-record tui.state, and the list maps exited→idle. The row's own
+    // tuiState is what seeds the header; without it the Restart button was unreachable after a page load.
+    replies["session.list"] = { sessions: [{ ...row, state: "idle", tuiState: "exited" }], projects: ["/p/demo"] };
+    replies["tui.restart"] = { session: { ...row, state: "running" } };
+    location.hash = `#${TUI}`;
+    page = renderApp();
+    await frames();
+    const restart = visible('[data-testid="tui-session-restart"]')[0];
+    expect(restart).toBeTruthy();
+    const before = asks().filter((m) => m.type === "tui.attach").length;
+    restart!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await frames();
+    expect(asks().some((m) => m.type === "tui.restart" && m.sessionId === TUI)).toBe(true);
+    tuiState({ type: "tui.state", sessionId: TUI, state: "running" });
+    await frames();
+    expect(asks().filter((m) => m.type === "tui.attach").length).toBeGreaterThan(before);
+  });
+});
