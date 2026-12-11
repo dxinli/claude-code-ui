@@ -76,7 +76,7 @@ export function createWs(app: App): WsSlice {
   const view = $derived(currentId ? viewOf(currentId) : undefined);
   const shown = $derived(active && view ? active : undefined);
   /** GH-774: a session tab whose view is on its way shows the skeleton in its place. */
-  const loadingTab = (id: string) => isSession(id) && showsSkeleton({ view: !!viewOf(id), listed: !!sessionOf(id), failed: app.conn.failedTabs.has(id), listLoaded: app.conn.listLoaded });
+  const loadingTab = (id: string) => isSession(id) && app.conn.infos[id]?.mode !== "tui" && showsSkeleton({ view: !!viewOf(id), listed: !!sessionOf(id), failed: app.conn.failedTabs.has(id), listLoaded: app.conn.listLoaded });
   const loadingMain = $derived(!paneRef && !!currentId && loadingTab(currentId));
   /** The shown session, or the one loading in the main area (its list item is known): the panels and the phone pane tabs hang off it. */
   const hosted = $derived(shown ?? (loadingMain ? active : undefined));
@@ -91,10 +91,12 @@ export function createWs(app: App): WsSlice {
   /** Performs an effect of the workspace layout (the store commits its state first, so this reads the new one through `store.get()`). */
   function performLayout(e: WorkspaceEffect) {
     const follows = app.conn.follows;
-    if (e.type === "show") void follows.show(e.id, e.explicit ? { addProject: !follows.views()[e.id] || !app.conn.list.some((x) => x.id === e.id) } : undefined);
-    else if (e.type === "ensure") follows.ensure(e.id);
-    else if (e.type === "background") void follows.background(e.id);
-    else if (e.type === "drop") follows.drop(e.id);
+    // A TUI Session has no SDK subscribe: follows (session.subscribe, holds, views) never apply to it (C13).
+    const tui = "id" in e && e.id !== NEW_TAB && app.conn.infos[e.id]?.mode === "tui";
+    if (e.type === "show" && !tui) void follows.show(e.id, e.explicit ? { addProject: !follows.views()[e.id] || !app.conn.list.some((x) => x.id === e.id) } : undefined);
+    else if (e.type === "ensure" && !tui) follows.ensure(e.id);
+    else if (e.type === "background" && !tui) void follows.background(e.id);
+    else if (e.type === "drop" && !tui) follows.drop(e.id);
     else if (e.type === "url") e.push ? history.pushState(null, "", e.hash!) : history.replaceState(null, "", e.hash ?? location.pathname + location.search);
     else if (e.type === "tabOpened") requestAnimationFrame(() => app.alerts.tabOpened());
     else if (e.type === "revealDock") (e.area === "side" && (app.panels.bottomMax = false), app.panels.openArea(e.area));

@@ -74,6 +74,9 @@
 
   type ShownError = Error & { shown?: boolean };
   const engine = $derived(draftEngine(draft));
+  // M0 (R16): a new session starts in the TUI mode by default (the pick in the tab writes "tui");
+  // without a pick the draft has no sessionMode: the SDK mode (the upstream default journey).
+  const tui = $derived(draft.sessionMode === "tui");
   // A failed start of the OpenCode engine shows under the chips with the way to fix it.
   // `engine`: the Engine of the failed start (the draft may be switched meanwhile); the settings button opens its group.
   let engineError = $state<{ message: string; engine: Engine }>();
@@ -81,7 +84,7 @@
     engineError = undefined;
     const { model, mode, effort } = draft;
     const failedEngine = engine;
-    return onStart(c, { model, mode, effort, engine: draft.engine, ...(agent && { agent }) }, first).catch((e: RequestError) => {
+    return onStart(c, { model, mode, effort, engine: draft.engine, ...(draft.sessionMode && { sessionMode: draft.sessionMode }), ...(agent && { agent }) }, first).catch((e: RequestError) => {
       // Shown under the chips with the settings button: the prompt box keeps the draft and adds no "Prompt not sent" line.
       if (isEngineStartError(e.code)) {
         engineError = { message: e.message, engine: failedEngine };
@@ -178,6 +181,22 @@
   {#if cwd}
     <!-- Project chip: searchable Combobox (ProjectPicker); "Open project…" is pinned below the list. -->
     <div class="flex min-w-0 max-w-full flex-wrap items-center justify-center gap-1">
+      <!-- Session mode (R16): the TUI is the default; the SDK session is an explicit pick (two plain buttons,
+           so the chooser is driven by a click like every other control). -->
+      <div class="flex max-md:h-11 max-md:items-center" data-testid="session-mode" role="group" aria-label={t("tui.sessionMode")}>
+        {#each [{ v: "tui" as const, label: t("tui.newSessionDefault") }, { v: "sdk" as const, label: `${t("app.main.engine")} SDK` }] as opt (opt.v)}
+          <button
+            type="button"
+            data-testid={`session-mode-${opt.v}`}
+            aria-pressed={draft.sessionMode === opt.v}
+            class="rounded px-2 py-1 text-xs font-medium max-md:h-9 {draft.sessionMode === opt.v ? "bg-secondary text-foreground" : "text-muted-foreground hover:bg-secondary"}"
+            onclick={() => onDraft({ ...draft, sessionMode: opt.v })}
+          >
+            {opt.label}
+          </button>
+        {/each}
+      </div>
+      {#if !tui}
       <Select value={engine} onValueChange={(v) => v && onDraft({ ...draft, engine: v as Engine })}>
         <SelectTrigger aria-label={t("app.main.engineNamed", { name: ENGINE_NAME[engine] })} data-testid="engine-chip" class="{GHOST} max-md:h-11! text-foreground hover:bg-secondary">
           <span class="text-muted-foreground">{t("app.main.engine")}</span>
@@ -193,6 +212,7 @@
           {/each}
         </SelectContent>
       </Select>
+      {/if}
       <ProjectPicker {projects} value={project} onChange={onCwd} {onOpenProject} {onNewProject} {onCloneRepo} {trigger} />
       {#if runIn.length > 1 || (onNewWorktree && runIn.length > 0)}
         <span class="inline-flex min-w-0 max-w-full items-center gap-1">

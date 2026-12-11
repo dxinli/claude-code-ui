@@ -97,6 +97,8 @@ describe("first prompt", () => {
     const panel = one('[data-testid="side-panel"]')!;
     expect(panel).toBeTruthy();
     await type("hello");
+    // The new-session tab defaults to the TUI mode (R16): pick SDK for this SDK-journey test.
+    await act(async () => document.querySelector('[data-testid="session-mode-sdk"]')!.dispatchEvent(new MouseEvent("click", { bubbles: true })));
     await enter();
     expect(visible('[data-testid="starting-session"]')).toHaveLength(1);
     // The panel itself is the only one; the old empty, aria-hidden footprint card is gone.
