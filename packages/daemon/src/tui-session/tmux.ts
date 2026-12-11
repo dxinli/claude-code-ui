@@ -145,8 +145,9 @@ export function createTmuxAdapter(o: TmuxAdapterOptions) {
     async inspect(name: string): Promise<{ width: number; height: number; dead: boolean; deadStatus: string; cwd: string }> {
       const tpl = "#{window_width} #{window_height} #{pane_dead} #{pane_dead_status} #{pane_current_path}";
       const out = await exec(["display-message", "-t", name, "-p", tpl]);
-      const parts = out.trim().split(" ");
-      if (parts.length < 5) throw { code: "tmux_failed", message: `unexpected tmux output: ${out.trim()}` } as TmuxError;
+      // A dead pane has no current path: the last field is then empty ("120 36 1 0"), so a missing cwd is not garbage.
+      const parts = out.trim().split(/\s+/);
+      if (parts.length < 4) throw { code: "tmux_failed", message: `unexpected tmux output: ${out.trim()}` } as TmuxError;
       // tmux formats pane_dead as 0/1 (`true` is accepted for a fake/formatted source).
       return { width: Number(parts[0]), height: Number(parts[1]), dead: parts[2] === "1" || parts[2] === "true", deadStatus: parts[3]!, cwd: parts.slice(4).join(" ") };
     },
@@ -175,14 +176,19 @@ export function createTmuxAdapter(o: TmuxAdapterOptions) {
           if ((e as TmuxError).code === "session_not_found") continue; // gone between the list and the read
           throw e;
         }
-        // dead, exit status (empty when alive), then the cwd — which may contain spaces — and the command last.
-        const m = out.trim().match(/^(\S+)\s+(\S*)\s+(.*?)\s+(\S+)$/);
+        // dead, exit status (empty when alive), then the cwd — which may contain spaces — and the command last. A dead
+        // pane has an empty path (and often an empty command): "1 0" is two fields, still a tombstone to clean.
+        const text = out.trim();
+        // dead, then an exit status or the start of the path (empty status collapses to one space: "0  /work/repo").
+        const m = text.match(/^(\S+)\s+(\d+)?\s*(.*)$/);
         if (!m) continue;
+        const [d, status, rest] = [m[1]!, m[2], m[3]!];
+        const tail = rest.match(/^(.*?)\s+(\S+)$/);
         panes.set(name, {
-          dead: m[1] === "1" || m[1] === "true",
-          exitCode: m[2] && /^\d+$/.test(m[2]) ? Number(m[2]) : undefined,
-          cwd: m[3]!,
-          command: m[4]!,
+          dead: d === "1" || d === "true",
+          exitCode: status && /^\d+$/.test(status) ? Number(status) : undefined,
+          cwd: tail ? tail[1]! : rest,
+          command: tail ? tail[2]! : "",
         });
       }
       return { names, panes };
