@@ -1,5 +1,5 @@
 // @module-tag user-visible
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ServerMessage } from "@claude-ui/protocol";
@@ -155,6 +155,80 @@ describe("state and teardown", () => {
     expect(pty).toBeTruthy();
     // No kill-session in the recorded commands.
     expect(r.calls.every((c) => c[1] !== "kill-session")).toBe(true);
+  });
+});
+
+describe("the persisted registry (M1)", () => {
+  const registryOf = (dir: string) => JSON.parse(readFileSync(join(dir, "tui-sessions.json"), "utf8")).sessions as Record<string, unknown>[];
+
+  it("create saves the row 0600 with the session's ids and cwd", async () => {
+    const { mgr, dir } = setup();
+    const created = await mgr.create({ cwd: REAL, name: "demo" });
+    const id = (created as { session: { id: string } }).session.id;
+    expect(statSync(join(dir, "tui-sessions.json")).mode & 0o777).toBe(0o600);
+    expect(registryOf(dir)).toEqual([{ sessionId: id, claudeSessionId: expect.any(String), name: "demo", cwd: REAL, createdAt: expect.any(Number), state: "running" }]);
+  });
+
+  it("a pane_dead exit persists state exited with its exit code; the poll's display-message reads pane_dead as 0/1", async () => {
+    // Real tmux reports pane_dead as 1/0 (not true/false): the poll must see the dead pane.
+    const run: TmuxRunner = async (argv) => {
+      if (argv[1] === "-V") return { status: 0, stdout: "tmux 3.4\n", stderr: "" };
+      if (argv.includes("display-message")) return { status: 0, stdout: "120 36 1 9 /repo\n", stderr: "" };
+      return { status: 0, stdout: "", stderr: "" };
+    };
+    const { mgr, dir, broadcasts } = setup({ run });
+    const created = await mgr.create({ cwd: REAL, name: "demo" });
+    const id = (created as { session: { id: string } }).session.id;
+    await vi.waitFor(() => expect(broadcasts.some((m) => m.type === "tui.state" && (m as { state: string }).state === "exited")).toBe(true), { timeout: 3_000 });
+    const [row] = registryOf(dir);
+    expect(row).toMatchObject({ sessionId: id, state: "exited", exitCode: 9, exitedAt: expect.any(Number) });
+    // The record is kept (a restart target): the row is still listed.
+    expect(mgr.list().map((r) => r.id)).toEqual([id]);
+  });
+
+  it("a dead pane whose status is not readable yet is recorded on a later poll, with its exit code", async () => {
+    // Observed in M1's manual run: polled right at the exit, tmux answered pane_dead=1 with an empty status. Recording
+    // exited there lost the code; the poll must wait for it.
+    let calls = 0;
+    const run: TmuxRunner = async (argv) => {
+      if (argv[1] === "-V") return { status: 0, stdout: "tmux 3.4\n", stderr: "" };
+      if (argv.includes("display-message")) {
+        calls++;
+        return { status: 0, stdout: calls <= 2 ? "120 36 1  /repo\n" : "120 36 1 4 /repo\n", stderr: "" };
+      }
+      return { status: 0, stdout: "", stderr: "" };
+    };
+    const { mgr, dir, broadcasts } = setup({ run });
+    const created = await mgr.create({ cwd: REAL, name: "demo" });
+    const id = (created as { session: { id: string } }).session.id;
+    await vi.waitFor(() => expect(registryOf(dir)[0]?.exitCode).toBe(4), { timeout: 4_000 });
+    expect(registryOf(dir)[0]).toMatchObject({ sessionId: id, state: "exited", exitCode: 4 });
+    expect(broadcasts.filter((m) => m.type === "tui.state" && (m as { state: string }).state === "exited")).toHaveLength(1);
+  });
+
+  it("closeProcess (a signal's process exit) stops the Attach PTY of every live session and never kills tmux", async () => {
+    const r = recording();
+    const kills: number[] = [];
+    const pty = { fd: 3, _socket: { destroyed: false }, kill: () => void kills.push(1), onData: () => {}, onExit: () => {}, resize: () => {} };
+    const { mgr } = setup({ run: r.run, spawnPty: vi.fn(() => pty) as never });
+    await mgr.create({ cwd: REAL, name: "demo" });
+    mgr.closeProcess();
+    expect(kills).toHaveLength(1);
+    expect(r.calls.every((c) => !c.includes("kill-session"))).toBe(true);
+  });
+
+  it("close saves and never kills tmux", async () => {
+    const r = recording();
+    const { mgr, dir } = setup({ run: r.run });
+    await mgr.create({ cwd: REAL, name: "demo" });
+    mgr.close();
+    expect(r.calls.every((c) => !c.includes("kill-session"))).toBe(true);
+    expect(registryOf(dir)).toHaveLength(1);
+    expect(registryOf(dir)[0]!.state).toBe("running");
+    // Idempotent: a second graceful close (stopAll) and the process-exit hook must not write an empty registry.
+    mgr.close();
+    mgr.closeProcess();
+    expect(registryOf(dir)).toHaveLength(1);
   });
 });
 

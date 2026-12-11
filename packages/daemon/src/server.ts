@@ -2511,10 +2511,23 @@ export function createDaemon(opts: {
       socket: join(privateDir ?? configDir(), "tmux.sock"),
       configFile: join(configDir(), "tmux.conf"),
       stateDir: privateDir ?? configDir(),
+      projectsDir,
+      claudeDir,
       allowed,
       claudeBin: () => opts.claudeBin ?? claudeBin(),
       broadcast,
+      addProject,
     });
+  // The startup reconcile (ADR-0002): fire-and-forget, never blocks `listen`; a browser connecting mid-reconcile gets
+  // the rows on `sessions.changed`. It never attaches or resumes (A1 step 4).
+  void tui.start?.().catch((e: unknown) => console.error("tui: startup reconcile failed:", e));
+  // A signal ends in process.exit (main.ts): none installs SIGINT/SIGTERM, so the http "close" event does not fire. The
+  // Attach PTYs are this daemon's children (they would hold its stdio and end on Ctrl-C); the tmux server is detached
+  // and every session survives (C3).
+  const tuiAtExit = () => tui.closeProcess?.();
+  process.once("exit", tuiAtExit);
+  // A graceful close ends this daemon: its exit hook goes (one manager per daemon, many daemons per test process).
+  http.once("close", () => process.off("exit", tuiAtExit));
 
   /** What the areas (area-*.ts) reach of this daemon. Built once, after every closure it names exists. */
   const ctx: DaemonContext = {
