@@ -65,7 +65,7 @@ describe("tmux adapter output parsing", () => {
   });
 
   it("inspect of a dead pane whose path is empty is not garbage: dead, its code, no cwd", async () => {
-    // Real tmux (M1 manual run): a dead pane's #{pane_current_path} is empty, so display-message answers "120 36 1 0".
+    // tmux collapses the empty path, so a dead pane's line ends after the status ("120 36 1 0").
     const a = setup(recording({ status: 0, stdout: "120 36 1 0\n" }).run);
     expect(await a.inspect("ccui_1")).toEqual({ width: 120, height: 36, dead: true, deadStatus: "0", cwd: "" });
   });
