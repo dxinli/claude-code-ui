@@ -2,6 +2,7 @@
 // string-concatenated command, C9); the runner it is handed to is injected so tests assert exact argv and stdout parsing
 // without spawning tmux (C11). Socket and config file come from the caller (<stateDir>/tmux.sock, <configDir>/tmux.conf).
 import { spawn } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { quote } from "./quote.ts";
 
 /** One tmux run: its exit status and captured output. */
@@ -45,6 +46,16 @@ const spawnRunner: TmuxRunner = (argv) =>
 
 /** The adapter's methods (DESIGN section 7 command table + the missing probe). */
 export type TmuxAdapter = ReturnType<typeof createTmuxAdapter>;
+
+/** The tmux server config (DESIGN section 7): written 0600 at `<configDir>/tmux.conf` when missing or different. */
+export const TMUX_CONF = `set -s terminal-overrides ",xterm-256color:smcup@:rmcup@"
+set -g history-limit 10000
+set -g default-terminal "xterm-256color"
+set -g focus-events on
+`;
+
+/** The session options applied right after new-session (DESIGN section 7): one set call, tmux server scope. */
+export const TMUX_SESSION_OPTS = ["status", "off", "mouse", "off", "remain-on-exit", "on", "focus-events", "on", "window-size", "latest"];
 
 /** A failed tmux run as the wire code it maps to (DESIGN section 4.2): a taken socket is not a missing binary, a dead server
  * answers like a gone session, anything else is a generic tmux failure. */
@@ -96,12 +107,32 @@ export function createTmuxAdapter(o: TmuxAdapterOptions) {
     attachSession(name: string): string[] {
       return ["attach-session", "-t", name];
     },
+    /** The Attach PTY's full argv (the socket/config base + attach-session): handed to node-pty, not run(). */
+    attachArgv(name: string): string[] {
+      return [...base(), "attach-session", "-t", name];
+    },
+    /** The session options of DESIGN section 7, set right after new-session (one option per call). */
+    async setSessionOptions(name: string): Promise<void> {
+      for (let i = 0; i < TMUX_SESSION_OPTS.length; i += 2) await exec(["set", "-g", TMUX_SESSION_OPTS[i]!, TMUX_SESSION_OPTS[i + 1]!]);
+    },
+    /** Writes `<configDir>/tmux.conf` (0600) when missing or different; `-f` of every command needs it to exist. */
+    async ensureConfig(): Promise<void> {
+      const text = TMUX_CONF;
+      try {
+        if (existsSync(o.configFile ?? "") && readFileSync(o.configFile!, "utf8") === text) return;
+      } catch {}
+      writeFileSync(o.configFile ?? "", text, { mode: 0o600 });
+    },
     /** pipe-pane into the FIFO, then RingBuffer (DESIGN section 6.1). */
     pipePane(name: string, fifo: string): string[] {
       return ["pipe-pane", "-t", name, "-o", `exec cat > ${quote(fifo)}`];
     },
     async unpipePane(name: string): Promise<void> {
       await exec(["pipe-pane", "-t", name]);
+    },
+    /** pipe-pane into the FIFO, then RingBuffer (DESIGN section 6.1): the words of pipePane, run. */
+    async runPipePane(name: string, fifo: string): Promise<void> {
+      await exec(["pipe-pane", "-t", name, "-o", `exec cat > ${quote(fifo)}`]);
     },
     /** One display-message read (DESIGN section 6.3): width, height, dead, exit status, cwd (the cwd may contain spaces). */
     async inspect(name: string): Promise<{ width: number; height: number; dead: boolean; deadStatus: string; cwd: string }> {
