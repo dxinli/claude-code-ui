@@ -152,6 +152,14 @@ export function createActions(app: App): ActionsSlice {
       setError(undefined);
       if (act === "rename" || act === "rename-inline") return void (renaming = { id: sessionId, in: where, menu: act === "rename" });
       if (act === "delete") return void (deleting = sessionId);
+      // A TUI Session's Restart is tui.restart (the pane's own Restart is the same message); the running frame re-attaches.
+      if (act === "restart")
+        return void client()
+          .request({ type: "tui.restart", sessionId })
+          .then(
+            () => {},
+            (e: Error) => e.message !== "disconnected" && setError(e.message),
+          );
       if (act === "quick-compact") return void app.asides.requestQuickCompact(sessionId).catch((e: Error) => setError(t("app.prompt.quickCompactFailed", { message: e.message })));
       if (act === "copy-id") return app.ui.copyText(sessionId, "session ID");
       if (act === "close-tab") return void app.ws.close(sessionId);
@@ -172,8 +180,10 @@ export function createActions(app: App): ActionsSlice {
     if (!title) return;
     // Shown at once; a failed rename restores the list title.
     app.conn.list = patchSession(app.conn.list, sessionId, { title });
+    // R15: a TUI Session's title lives in the TUI registry (tui.rename), with a user-title flag so the Transcript never overrides it.
+    const request = app.conn.list.find((s) => s.id === sessionId)?.mode === "tui" ? { type: "tui.rename" as const, sessionId, name: title } : { type: "session.rename" as const, sessionId, title };
     client()
-      .request({ type: "session.rename", sessionId, title })
+      .request(request)
       .catch((e: Error) => (setError(e.message), void app.conn.refreshList()));
   }
 
@@ -241,8 +251,10 @@ export function createActions(app: App): ActionsSlice {
 
   function deleteSession(sessionId: string) {
     deleting = undefined;
+    // R15: a TUI Session's delete kills tmux and clears its record, settings and FIFO; its Transcript stays (C5).
+    const tui = app.conn.list.find((s) => s.id === sessionId)?.mode === "tui";
     client()
-      .request({ type: "session.delete", sessionId })
+      .request({ type: tui ? "tui.delete" : "session.delete", sessionId })
       .catch((e: Error) => setError(e.message));
   }
 

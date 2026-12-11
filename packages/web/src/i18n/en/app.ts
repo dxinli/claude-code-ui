@@ -1005,4 +1005,8 @@ export default {
   "tui.state.needs_input": "Needs input",
   "tui.state.idle": "Idle",
   "tui.state.exited": "Exited",
+  "tui.mobileKeys": "Terminal keys",
+  "tui.hubOnlyProject": "TUI sessions run on this machine only",
+  "tui.keyCtrl": "Ctrl (next key)",
+  "tui.keyCtrlC": "Copy or interrupt",
 } as const;

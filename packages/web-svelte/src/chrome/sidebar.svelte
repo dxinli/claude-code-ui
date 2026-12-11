@@ -272,12 +272,16 @@
   const unfiltered = $derived(groupByCwd(nested.top, "", projects, archived, worktrees, nested.workers, merge));
   const baseGroup = (cwd: string) => unfiltered.find((g) => g.cwd === cwd);
   const idle = (sessions: SessionListItem[], days: number) => idleTargets(sessions, nested.workers, { days, now: Date.now(), activeId, state: stateOf });
+  // R15: "Archive idle sessions" and "Needs attention" are SDK-session operations; a target whose sessions are TUI rows
+  // only offers neither (a TUI row is never an idle-close target, so the count excludes them by itself).
+  const sdkSessions = (list: SessionListItem[]) => list.some((s) => s.mode !== "tui");
   const menuBase = (sessions: () => SessionListItem[], where: string, prefix: string) => ({
     prefix,
     archivedView: archived,
     needsAttention: view.needsAttention,
     setNeedsAttention: (needsAttention: boolean) => setView({ needsAttention }),
     archiveCount: (days: number) => idle(sessions(), days).length,
+    disableIdle: !sdkSessions(sessions()),
     onArchive: (days: number) => onArchiveIdle?.(idle(sessions(), days), where, days),
   });
   const sideIcon = (cwd: string): SideIconRef => ({ sideCwd: cwd });

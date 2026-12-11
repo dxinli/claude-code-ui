@@ -18,26 +18,29 @@
   const compactOff = $derived(target.compactGate === "turn" || target.compactGate === "task");
 </script>
 
-<Item class={ITEM} disabled={!target.transcript} onSelect={() => onAction("rename")} data-testid="action-rename">
+<Item class={ITEM} disabled={!target.transcript && !target.tui} onSelect={() => onAction("rename")} data-testid="action-rename">
   {t("sidebar.action.rename")}
 </Item>
-<Item class={ITEM} disabled={!target.transcript} onSelect={() => onAction(target.archived ? "unarchive" : "archive")} data-testid="action-archive">
-  {t(target.archived ? "sidebar.action.unarchive" : "sidebar.action.archive")}
-</Item>
-<Item
-  class={cn(ITEM, compactOff && "h-auto min-h-8 flex-col items-start justify-center py-1 max-md:min-h-11")}
-  disabled={!target.transcript || compactOff}
-  onSelect={() => onAction("quick-compact")}
-  aria-describedby={compactOff ? reasonId : undefined}
-  data-testid="action-quick-compact"
->
-  {t("app.session.quickCompact")}
-  {#if compactOff}
-    <span id={reasonId} class="text-muted-foreground text-xs" data-testid="quick-compact-reason">
-      {t(target.compactGate === "task" ? "app.quickCompact.taskRunning" : "app.quickCompact.turnRunning")}
-    </span>
-  {/if}
-</Item>
+<!-- R15: Archive and Quick compact are SDK-transcript operations; a TUI row does not offer them. -->
+{#if !target.tui}
+  <Item class={ITEM} disabled={!target.transcript} onSelect={() => onAction(target.archived ? "unarchive" : "archive")} data-testid="action-archive">
+    {t(target.archived ? "sidebar.action.unarchive" : "sidebar.action.archive")}
+  </Item>
+  <Item
+    class={cn(ITEM, compactOff && "h-auto min-h-8 flex-col items-start justify-center py-1 max-md:min-h-11")}
+    disabled={!target.transcript || compactOff}
+    onSelect={() => onAction("quick-compact")}
+    aria-describedby={compactOff ? reasonId : undefined}
+    data-testid="action-quick-compact"
+  >
+    {t("app.session.quickCompact")}
+    {#if compactOff}
+      <span id={reasonId} class="text-muted-foreground text-xs" data-testid="quick-compact-reason">
+        {t(target.compactGate === "task" ? "app.quickCompact.taskRunning" : "app.quickCompact.turnRunning")}
+      </span>
+    {/if}
+  </Item>
+{/if}
 {#if target.copyId || target.tab}<Separator class="-mx-1 my-1 h-px bg-border" />{/if}
 {#if target.copyId}
   <Item class={ITEM} onSelect={() => onAction("copy-id")} data-testid="action-copy-id">
@@ -47,6 +50,11 @@
 {#if target.tab}
   <Item class={ITEM} onSelect={() => onAction("close-tab")} data-testid="action-close-tab">
     {t("sidebar.action.closeTab")}
+  </Item>
+{/if}
+{#if target.tui?.exited}
+  <Item class={ITEM} onSelect={() => onAction("restart")} data-testid="action-restart">
+    {t("sidebar.action.restart")}
   </Item>
 {/if}
 {#if target.coordinator}
@@ -72,7 +80,8 @@
     {t(target.busy ? "sidebar.action.removeWorkerFirst" : "sidebar.action.removeWorker")}
   </Item>
 {:else}
-  <Item class={cn(ITEM, "text-destructive")} disabled={target.busy} onSelect={() => onAction("delete")} data-testid="action-delete">
-    {t(target.busy ? "sidebar.action.deleteFirst" : "sidebar.action.delete")}
+  <!-- A TUI Session's Delete kills tmux, so it is offered while running too (R15). -->
+  <Item class={cn(ITEM, "text-destructive")} disabled={target.busy && !target.tui} onSelect={() => onAction("delete")} data-testid="action-delete">
+    {t(target.busy && !target.tui ? "sidebar.action.deleteFirst" : "sidebar.action.delete")}
   </Item>
 {/if}

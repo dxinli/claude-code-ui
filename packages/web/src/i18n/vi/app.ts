@@ -1007,5 +1007,9 @@ export default {
   "tui.state.needs_input": "Cần nhập",
   "tui.state.idle": "Nhàn rỗi",
   "tui.state.exited": "Đã thoát",
+  "tui.mobileKeys": "Phím terminal",
+  "tui.hubOnlyProject": "Phiên TUI chỉ chạy trên máy này",
+  "tui.keyCtrl": "Ctrl (phím kế tiếp)",
+  "tui.keyCtrlC": "Sao chép hoặc ngắt",
 } satisfies Partial<Messages>;
 
