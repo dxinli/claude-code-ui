@@ -69,13 +69,15 @@ type Terminal = TerminalInfo & {
   finish: (exitCode: number) => void;
 };
 
+/** The PTY master the input queue and the open guard work on (the terminal panel's terminals and a TUI Session's Attach PTY share it). */
+export type PtyMaster = { fd: number; socket: { destroyed: boolean }; pending: Buffer[]; retry?: NodeJS.Timeout };
 /**
  * True while `t.fd` is still this PTY's master. node-pty closes the master only by destroying its read stream, and
  * `destroy()` sets `destroyed` in the same synchronous call that closes the fd (uv_close of a stream closes it at once),
  * on the main thread. So no other open can take the number between this check and a write in the same turn.
  * Not fstat: every PTY master has the inode of /dev/ptmx, so another terminal's master on the reused number passed.
  */
-const open = (t: Terminal) => !t.socket.destroyed;
+export const open = (t: PtyMaster) => !t.socket.destroyed;
 
 /**
  * Writes queued input until the kernel buffer is full, then retries later.
@@ -83,7 +85,7 @@ const open = (t: Terminal) => !t.socket.destroyed;
  * whatever reused that number (another client's socket). Here every write is synchronous and checked with `open`.
  */
 /** False when the queue was dropped (master closed or a write error). */
-function flush(t: Terminal) {
+export function flush(t: PtyMaster) {
   t.retry = undefined;
   while (t.pending.length) {
     if (!open(t)) return !(t.pending.length = 0);
@@ -102,7 +104,7 @@ function flush(t: Terminal) {
   return true;
 }
 
-function stop(t: Terminal) {
+export function stop(t: PtyMaster) {
   clearTimeout(t.retry);
   t.pending.length = 0;
 }

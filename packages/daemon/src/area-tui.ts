@@ -1,16 +1,17 @@
-// Area: the TUI Session mode (`tui.*`, DESIGN section 4, ADR-0006). Per connection: none yet (M0 adds the attached map);
-// its handlers are the thin seams of ticket #4: the allowlisted-cwd gate of tui.create is real, the runtime answers its
-// documented placeholder until M0 replaces them.
+// Area: the TUI Session mode (`tui.*`, DESIGN section 4, ADR-0006). Per connection: the attached sessions; `close`
+// detaches them (the tmux session keeps running, C3). tui.create is the allowlisted-cwd gate + the manager; tui.attach
+// registers the listener, snapshots the ring and answers tui.attach.result with the request's reqId directly (the reply
+// is its own message shape, not `{type:"reply"}`), then the live frames stream on the same socket.
 import { statSync } from "node:fs";
-import type { SessionInfo } from "@claude-ui/protocol";
 import type { TuiTypes } from "./areas.ts";
 import type { DaemonContext } from "./daemon-context.ts";
 import type { Area, Connection, Handlers, Msg, Respond } from "./dispatch.ts";
+import { tuiTerminalId } from "@claude-ui/protocol";
 
-export type TuiAreaContext = Pick<DaemonContext, "allowed" | "tui">;
+export type TuiAreaContext = Pick<DaemonContext, "allowed" | "isRemoving" | "tui">;
 
-export function createTuiArea(ctx: TuiAreaContext, _conn: Connection): Area<TuiTypes> {
-  const { allowed, tui } = ctx;
+export function createTuiArea(ctx: TuiAreaContext, conn: Connection): Area<TuiTypes> {
+  const { allowed, isRemoving, tui } = ctx;
 
   const create = async (msg: Msg<"tui.create">, r: Respond) => {
     const cwd = allowed(msg.cwd);
@@ -22,23 +23,36 @@ export function createTuiArea(ctx: TuiAreaContext, _conn: Connection): Area<TuiT
       exists = false;
     }
     if (!exists) return r.fail("cwd_not_allowed", `not a directory inside the allowlisted roots: ${msg.cwd}`);
-    const failure = await tui.create({ cwd, name: msg.name, resume: msg.resume });
-    if (failure) return r.fail(failure.code, failure.message);
-    // M0 replaces this seam: the reply is the created session (SessionInfo with mode "tui", TuiCreateResult).
-    const session: SessionInfo = { id: "", cwd, state: "idle", model: "default", permissionMode: "default", effort: "default", mode: "tui", permissionModes: [] };
-    return r.reply({ session });
+    if (isRemoving(cwd)) return r.fail("worktree_removing", "This worktree is being removed");
+    const created = await tui.create({ cwd, name: msg.name, resume: msg.resume });
+    if (created && "code" in created) return r.fail(created.code, created.message);
+    return r.reply(created);
+  };
+
+  const attach = (msg: Msg<"tui.attach">, r: Respond) => {
+    const terminalId = tuiTerminalId(msg.sessionId);
+    const attached = tui.attach(msg.sessionId, conn.ws, {
+      onOutput: (data) => conn.send({ type: "terminal.output", terminalId, data }),
+      backlog: () => conn.ws.bufferedAmount,
+    });
+    if (!attached || "code" in attached) return r.fail(attached.code, attached.message);
+    // The reply of tui.attach is its own message shape: sent directly with the request's reqId, then the live
+    // terminal.output frames stream on this socket (the snapshot precedes them on the wire).
+    conn.send({ type: "tui.attach.result", reqId: msg.reqId, sessionId: msg.sessionId, terminalId, scrollback: attached.scrollback });
   };
 
   const handlers: Handlers<TuiTypes> = {
     "tui.create": create,
-    "tui.attach": async (msg, r) => {
-      const failure = await tui.attach(msg.sessionId);
-      return failure ? r.fail(failure.code, failure.message) : r.reply({});
-    },
+    "tui.attach": attach,
     "tui.detach": async (msg, r) => {
-      const failure = await tui.detach(msg.sessionId);
-      return failure ? r.fail(failure.code, failure.message) : r.reply({});
+      tui.detach(msg.sessionId, conn.ws);
+      return r.reply({});
     },
   };
-  return { handlers };
+  return {
+    handlers,
+    close() {
+      tui.detachAll(conn.ws);
+    },
+  };
 }

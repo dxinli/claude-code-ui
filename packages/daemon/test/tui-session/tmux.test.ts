@@ -1,11 +1,11 @@
 // @module-tag user-visible
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { quote } from "../../src/tui-session/quote.ts";
-import { createTmuxAdapter, startCommand, type TmuxError, type TmuxRunner } from "../../src/tui-session/tmux.ts";
+import { createTmuxAdapter, startCommand, TMUX_CONF, TMUX_SESSION_OPTS, type TmuxError, type TmuxRunner } from "../../src/tui-session/tmux.ts";
 
 
 
@@ -170,6 +170,41 @@ describe("tmux start command (DESIGN section 7)", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("tmux server config and session options (DESIGN section 7)", () => {
+  it("TMUX_CONF carries the server options and ensureConfig writes it 0600 once", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tui-conf-"));
+    try {
+      expect(TMUX_CONF).toContain('set -s terminal-overrides ",xterm-256color:smcup@:rmcup@"');
+      expect(TMUX_CONF).toContain("set -g history-limit 10000");
+      expect(TMUX_CONF).toContain('set -g default-terminal "xterm-256color"');
+      expect(TMUX_CONF).toContain("set -g focus-events on");
+      const file = join(dir, "tmux.conf");
+      const a = createTmuxAdapter({ socket: "/s", configFile: file, run: async () => ({ status: 0, stdout: "", stderr: "" }) });
+      await a.ensureConfig();
+      expect(readFileSync(file, "utf8")).toBe(TMUX_CONF);
+      expect(statSync(file).mode & 0o777).toBe(0o600);
+      // The same content is not rewritten; a different file is.
+      await a.ensureConfig();
+      writeFileSync(file, "set -g status\n");
+      await a.ensureConfig();
+      expect(readFileSync(file, "utf8")).toBe(TMUX_CONF);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("attachArgv is the full argv under the Attach PTY, setSessionOptions one set call", async () => {
+    const r = recording();
+    const a = setup(r.run);
+    expect(a.attachArgv("ccui_1")).toEqual(["tmux", "-S", "/state/tmux.sock", "-f", "/conf/tmux.conf", "attach-session", "-t", "ccui_1"]);
+    await a.setSessionOptions("ccui_1");
+    // One option per set call, in the DESIGN's order (tmux rejects several options in one invocation).
+    expect(r.calls.filter((c) => c.includes("set"))).toEqual(
+      TMUX_SESSION_OPTS.reduce<string[][]>((acc, k, i) => (i % 2 === 0 ? (acc.push(["tmux", "-S", "/state/tmux.sock", "-f", "/conf/tmux.conf", "set", "-g", k, TMUX_SESSION_OPTS[i + 1]!]), acc) : acc), []),
+    );
   });
 });
 
