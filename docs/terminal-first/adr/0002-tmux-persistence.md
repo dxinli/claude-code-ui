@@ -26,7 +26,7 @@ M1 把对账的收养语义收窄到 DESIGN §5 与 R6 的字面意思：**一�
 同时明确两件事：
 
 - **启动不对账 resume、不自动 attach**：存活会话只重连 runtime（FIFO 重接一次 + `capture-pane` 回填），列在列表里由操作者手动 Attach；没有元数据可续的对话不会自动续。
-- **重启的 resume 目标来自 transcript 现状，而非过期元数据**：重启只对 `exited` 会话开放，按 cwd 下最新 transcript（时间下限为会话 `createdAt − 60 s`）选 `--resume`；该文件不存在时回退到存储的 Claude Session ID（仍须文件存在），否则开新对话。TUI 内 `/clear` 造成的新 transcript 由 30 s 的漂移轮询或重启时的强制探测对上。
+- **重启的 resume 目标来自 transcript 现状，而非过期元数据**：重启只对 `exited` 会话开放，按 cwd 下最新 transcript（时间下限为会话 `createdAt − 60 s`；同一时刻的并列按文件的创建时间、再按大小/名字，因为 `/clear` 会在同一瞬间收尾旧文件并新建新文件）选 `--resume`；该文件不存在时回退到存储的 Claude Session ID（仍须文件存在），否则开新对话。TUI 内 `/clear` 造成的新 transcript 由 30 s 的漂移轮询（取“被存活 CLI 持有的最新 transcript”）或重启时的强制探测对上。
 - 注册表 `<stateDir>/tui-sessions.json`（0600）在 M1 不含 settings token（hooks 在 M2），M2 以附加字段加入，版本仍为 1；两个 daemon 共用一个 stateDir 仍是文档化的限制（无锁）。
 
 ## 后果
