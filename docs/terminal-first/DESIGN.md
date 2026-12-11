@@ -100,7 +100,7 @@ create → running ⇄ needs_input → idle
 ```
 
 - **状态推导**：基态由 hooks + 进程推导——`SessionStart`/新一轮 → `running`；`PermissionRequest` → `needs_input`；`Stop`/`SubagentStop` → `idle`；进程死 → `exited`。`attached`（订阅者 > 0）只叠加徽标，不改变基态。`exited` 以 `SessionEnd` hook 为主信号（立即置位并记退出码），500ms 轮询为无 hook 数据时的安全网；状态机幂等。
-- **`/clear` 漂移**：TUI 内执行 `/clear` 后 Claude Session ID 变更，metadata 过期。Transcript mtime 变化或新文件出现时以 `claude-catalogue` 实况重对账 metadata；重启时强制以 transcript 现状为准选 `--resume` 目标。
+- **`/clear` 漂移**：TUI 内执行 `/clear` 后 Claude Session ID 变更，metadata 过期。M1 用 30 s 轮询（仅在有 `running` 会话时）以 `claude-catalogue` 实况重对账 metadata：取被存活 CLI 持有的最新 transcript；重启时强制以 transcript 现状为准选 `--resume` 目标。
 - **退出**：`pane_dead` → `capture-pane -p -e` 回填 RingBuffer（若缓冲区不足）→ 记录退出码 → 保留元数据。
 - **重启**：仅 `exited` 可重启；默认 `--resume <Claude Session ID>`（以对账后的实况为准，见上条）；“新对话”换新 Claude Session ID；重启前杀掉残留 tmux。服务重启不自动 resume 最后对话：对账完成即列在列表，用户手动 Attach。
 - **对账**（启动时）：
