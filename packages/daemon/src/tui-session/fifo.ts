@@ -3,7 +3,7 @@
 // and hands the bytes to the TuiRuntime, which appends them to the Live Output ring and fans them out. The open/read/scheduler
 // are injected so the state machine is unit-testable; only fifo.test.ts uses a real FIFO (C11).
 import { execFile } from "node:child_process";
-import { closeSync, constants as fsConstants, mkdirSync, openSync, readSync } from "node:fs";
+import { closeSync, constants as fsConstants, mkdirSync, openSync, readSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { Buffer } from "node:buffer";
 
@@ -20,6 +20,15 @@ export const makeFifo = (path: string): Promise<void> =>
       reject(err);
     }
   });
+
+/** The FIFO `path` exists and is usable: a FIFO already there is kept (makeFifo's EEXIST on a restart/reconcile); a regular file at the path is replaced. */
+export const ensureFifo = async (path: string): Promise<void> => {
+  try {
+    if (statSync(path).isFIFO()) return;
+    rmSync(path, { force: true });
+  } catch {}
+  await makeFifo(path);
+};
 
 /** The reader's seams: `open` the read side O_RDONLY|O_NONBLOCK (never blocks without a writer, POSIX), `read` one poll, `schedule` the poller. */
 export type FifoSourceOptions = {

@@ -126,8 +126,10 @@ export type SessionInfo = {
  * `transcript`: false until the first prompt; such a session cannot be renamed or archived (the SDK has no file to write to).
  * `coordinator`: started as coordinator; `coordinatorId` + `workerName`: a worker's link (sessions.json, survives restarts).
  * `live`: false when the session has no CLI process in this daemon (never prompted, `worker_close`, idle close, CLI ended, not loaded); absent while one runs (and from older daemons).
+ * `tuiState`: a `mode: "tui"` row's base state (`running`/`exited`); the client seeds its header from it after a page
+ * load or a daemon restart, since reconcile sends no per-record `tui.state` frame. Absent on SDK rows and old daemons.
  */
-export type SessionListItem = SessionInfo & { title: string; lastActivity: number; archived: boolean; transcript: boolean; coordinator?: true; coordinatorId?: string; workerName?: string; live?: false };
+export type SessionListItem = SessionInfo & { title: string; lastActivity: number; archived: boolean; transcript: boolean; coordinator?: true; coordinatorId?: string; workerName?: string; live?: false; tuiState?: "running" | "exited" };
 export type FsEntry = { name: string; path: string; isDir: boolean };
 
 /**
@@ -415,7 +417,7 @@ export type ClientMessage = { reqId: string; side?: string } & (
   | { type: "terminal.close"; terminalId: string }
   /** TUI Session mode (docs/terminal-first DESIGN §4): creates a tmux-hosted Claude Code TUI session in `cwd` (an allowlisted
    * root, Hub machine only). `name`: the session's label; `resume`: "new" (a fresh Claude Session ID) or omitted; "last" is
-   * `bad_request` until M1's metadata exists. The daemon allocates a Session ID and tmux session `ccui_<sessionId>`, starts
+   * `bad_request` until a per-project resume choice exists (M3). The daemon allocates a Session ID and tmux session `ccui_<sessionId>`, starts
    * `claude` in it, and replies TuiCreateResult (`terminalId` is `tui:<sessionId>`).
    * Errors: `claude_missing` (the Claude CLI is not installed), `tmux_missing` (tmux is not installed), `port_in_use` (its
    * tmux socket is taken), `cwd_not_allowed` (outside the roots or gone), `bad_request` (resume "last"), `tmux_failed`
@@ -430,6 +432,12 @@ export type ClientMessage = { reqId: string; side?: string } & (
   /** Stops streaming that TUI session to this connection; the session keeps running in tmux (DESIGN §6.2, C3). Reply `{}`
    * (idempotent: no `session_not_found` for a session this connection was not attached to). */
   | { type: "tui.detach"; sessionId: string }
+  /** Restarts an exited TUI Session in a new tmux session under the same Session ID (DESIGN §5): its reconciled Claude
+   * Session ID is resumed (transcript reality, not the stale metadata), or `fresh: true` starts a new conversation.
+   * `sessionId` is the Session ID (same record, same row, same terminalId). Only an exited session restarts. The web
+   * re-attaches on the `tui.state` running frame. Errors: `session_not_found`, `not_exited` (it is running),
+   * `tmux_missing`, `claude_missing`, `cwd_not_allowed` (the cwd is gone), `tmux_failed`. Reply TuiRestartResult. */
+  | { type: "tui.restart"; sessionId: string; fresh?: boolean }
   /**
    * Status bar: branch and diff size of `cwd` (a session's cwd, inside the roots).
    * `exact` (every git.* message below and `fs.media` / `media.read` with `hash`): refused with `not_git` "Not a repository top" unless `cwd` is its repository's top (an uninitialised submodule folder would answer for the superproject).
@@ -1013,6 +1021,10 @@ export type TerminalAttachResult = { buffer: string };
  * Errors: `claude_missing`, `tmux_missing`, `port_in_use`, `cwd_not_allowed`, `bad_request`, `tmux_failed` (see the
  * tui.create comment). */
 export type TuiCreateResult = { session: SessionInfo & { mode: "tui"; terminalId?: string } };
+/** tui.restart: the restarted session (the same shape as TuiCreateResult; the same Session ID, `state` running). Errors:
+ * `session_not_found`, `not_exited`, `tmux_missing`, `claude_missing`, `cwd_not_allowed`, `tmux_failed` (see the
+ * tui.restart comment). */
+export type TuiRestartResult = { session: SessionInfo & { mode: "tui"; terminalId?: string } };
 /** tui.attach: `sessionId` as sent, `terminalId` for input/resize, `scrollback`: base64 RingBuffer snapshot (see the
  * tui.attach.result comment). Errors: `session_not_found`. */
 export type TuiAttachResult = { sessionId: string; terminalId: string; scrollback: string };

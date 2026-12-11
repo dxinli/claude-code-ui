@@ -5,6 +5,12 @@ import { spawn } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { quote } from "./quote.ts";
 
+/** One `ccui_*` tmux session as the reconcile probe reads it: its pane is alive, its exit code, its cwd, its command. */
+export type PaneProbe = { dead: boolean; exitCode?: number; cwd: string; command: string };
+
+/** The startup reconcile probe: every session name and the pane of each `ccui_*` one. */
+export type ReconcileProbe = { names: string[]; panes: Map<string, PaneProbe> };
+
 /** One tmux run: its exit status and captured output. */
 export type TmuxRun = { status: number; stdout: string; stderr: string };
 
@@ -62,7 +68,8 @@ export const TMUX_SESSION_OPTS = ["status", "off", "mouse", "off", "remain-on-ex
 const failOf = (run: TmuxRun): TmuxError => {
   const text = `${run.stderr}\n${run.stdout}`.trim();
   if (/already exists|already in use|address already in use|failed to connect to server/i.test(text)) return { code: "port_in_use", message: text || "tmux socket is taken" };
-  if (/no server running|can't find session|unknown session|can't find pane|no such session/i.test(text)) return { code: "session_not_found", message: text || "no such tmux session" };
+  // "error connecting ... No such file or directory": no socket yet, i.e. the server never started (reconcile: no sessions).
+  if (/no server running|error connecting|can't find session|unknown session|can't find pane|no such session/i.test(text)) return { code: "session_not_found", message: text || "no such tmux session" };
   return { code: "tmux_failed", message: text || `tmux exited ${run.status}` };
 };
 
@@ -138,13 +145,68 @@ export function createTmuxAdapter(o: TmuxAdapterOptions) {
     async inspect(name: string): Promise<{ width: number; height: number; dead: boolean; deadStatus: string; cwd: string }> {
       const tpl = "#{window_width} #{window_height} #{pane_dead} #{pane_dead_status} #{pane_current_path}";
       const out = await exec(["display-message", "-t", name, "-p", tpl]);
-      const parts = out.trim().split(" ");
-      if (parts.length < 5) throw { code: "tmux_failed", message: `unexpected tmux output: ${out.trim()}` } as TmuxError;
-      return { width: Number(parts[0]), height: Number(parts[1]), dead: parts[2] === "true", deadStatus: parts[3]!, cwd: parts.slice(4).join(" ") };
+      // tmux collapses empty fields: a live pane with no status is "80 24 0  /cwd" (the 4th field is the path), a dead
+      // pane "120 36 1 0" (status, no path), and a signal-killed pane "80 24 1" (three fields: dead, no status/path).
+      const parts = out.trim().split(/\s+/);
+      if (parts.length < 3) throw { code: "tmux_failed", message: `unexpected tmux output: ${out.trim()}` } as TmuxError;
+      const rest = parts.slice(3);
+      const hasStatus = rest[0] !== undefined && /^-?\d+$/.test(rest[0]);
+      return {
+        width: Number(parts[0]),
+        height: Number(parts[1]),
+        // tmux formats pane_dead as 0/1 (`true` is accepted for a fake/formatted source).
+        dead: parts[2] === "1" || parts[2] === "true",
+        deadStatus: hasStatus ? rest[0]! : "",
+        cwd: (hasStatus ? rest.slice(1) : rest).join(" "),
+      };
     },
     /** The registry's session names (startup reconcile, ADR-0002): one per line. */
     async listSessions(): Promise<string[]> {
       return (await exec(["list-sessions", "-F", "#{session_name}"])).split("\n").map((l) => l.trim()).filter(Boolean);
+    },
+    /** The startup reconcile's one round (ADR-0002): list-sessions, then one display-message per `ccui_*` name. A gone name between the
+     *  two calls is no data for that name; a server that is not running is an empty result, not an error. */
+    async reconcileProbe(): Promise<ReconcileProbe> {
+      let names: string[];
+      try {
+        names = (await exec(["list-sessions", "-F", "#{session_name}"])).split("\n").map((l) => l.trim()).filter(Boolean);
+      } catch (e) {
+        if ((e as TmuxError).code === "session_not_found") return { names: [], panes: new Map() };
+        throw e;
+      }
+      const panes = new Map<string, PaneProbe>();
+      const tpl = "#{pane_dead} #{pane_dead_status} #{pane_current_path} #{pane_current_command}";
+      for (const name of names) {
+        if (!name.startsWith("ccui_")) continue;
+        let out: string;
+        try {
+          out = await exec(["display-message", "-t", name, "-p", tpl]);
+        } catch (e) {
+          if ((e as TmuxError).code === "session_not_found") continue; // gone between the list and the read
+          throw e;
+        }
+        // dead, then an exit status or the start of the path (empty status collapses to one space: "0  /work/repo"). A
+        // signal-killed pane is the bare "1": dead, no status, no path — still a tombstone to clean.
+        const text = out.trim();
+        const m = text.match(/^(\S+)(?:\s+(\d+))?(?:\s*(.*))?$/);
+        if (!m) continue;
+        const [d, status, rest] = [m[1]!, m[2], m[3] ?? ""];
+        const tail = rest.match(/^(.*?)\s+(\S+)$/);
+        panes.set(name, {
+          dead: d === "1" || d === "true",
+          exitCode: status && /^\d+$/.test(status) ? Number(status) : undefined,          cwd: tail ? tail[1]! : rest,
+          command: tail ? tail[2]! : "",
+        });
+      }
+      return { names, panes };
+    },
+    /** kill-session that treats a session already gone as success (reconcile cleanup, restart's stale tombstone). */
+    async killSessionQuiet(name: string): Promise<void> {
+      try {
+        await exec(["kill-session", "-t", name]);
+      } catch (e) {
+        if ((e as TmuxError).code !== "session_not_found") throw e;
+      }
     },
     /** Replay backfill when the RingBuffer is short (DESIGN section 6.3), escape sequences as the pane holds them. */
     async capturePane(name: string): Promise<string> {
@@ -157,10 +219,23 @@ export function createTmuxAdapter(o: TmuxAdapterOptions) {
 }
 
 /** DESIGN section 7 start command: the login shell in `cwd` running `claude` with a fresh or resumed Claude Session ID;
- * every interpolated value goes through quote() (C9). `resume: "last"` resumes that Claude Session ID instead of a new one.
+ * every interpolated value goes through quote() (C9). `resume: true` or a Claude Session ID resumes that conversation
+ * (`--resume`); absent or "new" starts `--session-id <sessionId>`.
  * The inner script is built first and quoted exactly once as the `-c` argument: quote() of a value inside single quotes
  * cannot nest (a `'` closes the quoting), so the values are quoted inside the script and the script itself is quoted. */
-export const startCommand = ({ cwd, claudeBin, sessionId, resume }: { cwd: string; claudeBin: string; sessionId: string; resume?: "new" | "last" }): string => {
-  const script = `cd ${quote(cwd)} && exec ${quote(claudeBin)} ${resume === "last" ? `--resume ${quote(sessionId)}` : `--session-id ${quote(sessionId)}`}`;
+export const startCommand = ({
+  cwd,
+  claudeBin,
+  sessionId,
+  resume,
+}: {
+  cwd: string;
+  claudeBin: string;
+  sessionId: string;
+  /** `true` or a Claude Session ID: resume that conversation (`--resume`); absent or "new": start `--session-id <sessionId>`. */
+  resume?: string | boolean;
+}): string => {
+  const resumed = resume === true || (typeof resume === "string" && resume !== "new");
+  const script = `cd ${quote(cwd)} && exec ${quote(claudeBin)} ${resumed ? `--resume ${quote(sessionId)}` : `--session-id ${quote(sessionId)}`}`;
   return `unset PATH; exec "$SHELL" -lic ${quote(script)}`;
 };

@@ -64,6 +64,12 @@ describe("tmux adapter output parsing", () => {
     expect(await a.inspect("ccui_1")).toEqual({ width: 120, height: 36, dead: false, deadStatus: "0", cwd: "/home/me/my repo" });
   });
 
+  it("inspect of a dead pane whose path is empty is not garbage: dead, its code, no cwd", async () => {
+    // tmux collapses the empty path, so a dead pane's line ends after the status ("120 36 1 0").
+    const a = setup(recording({ status: 0, stdout: "120 36 1 0\n" }).run);
+    expect(await a.inspect("ccui_1")).toEqual({ width: 120, height: 36, dead: true, deadStatus: "0", cwd: "" });
+  });
+
   it("list-sessions reads one session name per line", async () => {
     const a = setup(recording({ status: 0, stdout: "ccui_1\nccui_2\n\n" }).run);
     expect(await a.listSessions()).toEqual(["ccui_1", "ccui_2"]);
@@ -220,5 +226,76 @@ describe("tmux adapter is deterministic under injection", () => {
     await a.hasSession("ccui_1");
     await a.unpipePane("ccui_1");
     expect(r.calls).toHaveLength(3);
+  });
+});
+
+describe("startup reconcile primitives (M1)", () => {
+  it("reconcileProbe lists the names, then reads each ccui_* pane (dead, code, cwd with spaces, command last)", async () => {
+    const calls: string[][] = [];
+    const run: TmuxRunner = async (argv) => {
+      calls.push(argv);
+      if (argv.includes("list-sessions")) return { status: 0, stdout: "work\nccui_1\nccui_2\n", stderr: "" };
+      const name = argv[argv.indexOf("-t") + 1];
+      return { status: 0, stdout: name === "ccui_1" ? "1 7 /home/me/my repo sleep\n" : "0   /work/repo claude\n", stderr: "" };
+    };
+    const a = setup(run);
+    const probe = await a.reconcileProbe();
+    expect(probe.names).toEqual(["work", "ccui_1", "ccui_2"]);
+    expect(probe.panes.get("ccui_1")).toEqual({ dead: true, exitCode: 7, cwd: "/home/me/my repo", command: "sleep" });
+    // A live pane has no exit code (the empty pane_dead_status field).
+    expect(probe.panes.get("ccui_2")).toEqual({ dead: false, exitCode: undefined, cwd: "/work/repo", command: "claude" });
+    // A foreign session is listed but never probed (ADR-0002: only ccui_*).
+    expect(calls.filter((c) => c.includes("display-message")).length).toBe(2);
+    expect(calls[0]).toEqual(["tmux", "-S", "/state/tmux.sock", "-f", "/conf/tmux.conf", "list-sessions", "-F", "#{session_name}"]);
+    expect(calls[1]).toEqual(["tmux", "-S", "/state/tmux.sock", "-f", "/conf/tmux.conf", "display-message", "-t", "ccui_1", "-p", "#{pane_dead} #{pane_dead_status} #{pane_current_path} #{pane_current_command}"]);
+  });
+
+  it("reconcileProbe reads a dead pane with no path/command as a tombstone (two fields)", async () => {
+    const run: TmuxRunner = async (argv) =>
+      argv.includes("list-sessions") ? { status: 0, stdout: "ccui_1\n", stderr: "" } : { status: 0, stdout: "1 0\n", stderr: "" };
+    expect((await setup(run).reconcileProbe()).panes.get("ccui_1")).toEqual({ dead: true, exitCode: 0, cwd: "", command: "" });
+  });
+
+  it("reconcileProbe of a server with no sessions, or a name gone between the list and the read, is no data", async () => {
+    const none = setup(recording({ status: 1, stderr: "no server running on /state/tmux.sock\n" }).run);
+    expect(await none.reconcileProbe()).toEqual({ names: [], panes: new Map() });
+    const run: TmuxRunner = async (argv) =>
+      argv.includes("list-sessions") ? { status: 0, stdout: "ccui_1\n", stderr: "" } : { status: 1, stdout: "", stderr: "can't find session: ccui_1\n" };
+    expect(await setup(run).reconcileProbe()).toEqual({ names: ["ccui_1"], panes: new Map() });
+  });
+
+  it("killSessionQuiet swallows a gone session and keeps any other failure", async () => {
+    const gone = setup(recording({ status: 1, stderr: "can't find session: ccui_1\n" }).run);
+    await expect(gone.killSessionQuiet("ccui_1")).resolves.toBeUndefined();
+    const broken = setup(recording({ status: 1, stderr: "permission denied\n" }).run);
+    await expect(broken.killSessionQuiet("ccui_1")).rejects.toEqual(boom("tmux_failed", "permission denied"));
+  });
+
+  it("startCommand resume emits --resume <id> (and sh accepts it)", () => {
+    const cmd = startCommand({ cwd: "/w/x", claudeBin: "claude", sessionId: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", resume: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" });
+    expect(cmd).toContain("--resume");
+    expect(cmd).not.toContain("--session-id");
+    if (posix) expect(spawnSync("/bin/sh", ["-n", "-c", cmd], { encoding: "utf8" }).status).toBe(0);
+  });
+});
+
+describe("real tmux empty-field shapes (M1 review #7/#8)", () => {
+  it("inspect of a signal-killed pane (three fields) is dead with an unknown code", async () => {
+    // tmux 3.4: `display-message -p '#{window_width} #{window_height} #{pane_dead} #{pane_dead_status} #{pane_current_path}'`
+    // prints "80 24 1" for a signal-killed pane (empty status and path collapse away).
+    const a = setup(recording({ status: 0, stdout: "80 24 1\n" }).run);
+    expect(await a.inspect("ccui_1")).toEqual({ width: 80, height: 24, dead: true, deadStatus: "", cwd: "" });
+  });
+
+  it("inspect of a live pane whose status is empty reads the path from the fourth field", async () => {
+    // "80 24 0  /cwd": the empty exit status collapses, so field 4 is the path, not a status.
+    const a = setup(recording({ status: 0, stdout: "80 24 0  /cwd/with space\n" }).run);
+    expect(await a.inspect("ccui_1")).toEqual({ width: 80, height: 24, dead: false, deadStatus: "", cwd: "/cwd/with space" });
+  });
+
+  it("reconcileProbe reads the bare dead tombstone '1' (no status, no path)", async () => {
+    const run: TmuxRunner = async (argv) =>
+      argv.includes("list-sessions") ? { status: 0, stdout: "ccui_1\n", stderr: "" } : { status: 0, stdout: "1\n", stderr: "" };
+    expect((await setup(run).reconcileProbe()).panes.get("ccui_1")).toEqual({ dead: true, exitCode: undefined, cwd: "", command: "" });
   });
 });

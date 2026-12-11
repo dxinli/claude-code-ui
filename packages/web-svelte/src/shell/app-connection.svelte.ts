@@ -173,6 +173,13 @@ export function createConn(app: App): ConnSlice {
       app.ws.closeTabs(new Set(list.filter((s) => !listed.has(s.id) && !listedProjects.includes(projectCwd(s.cwd)) && !(first && s.id === hashId())).map((s) => s.id)));
     }
     list = sessions.map((s) => ({ ...s, title: cleanTitle(s.title) }));
+    // The list row carries a TUI Session's base state: a page load or a daemon restart seeds the header from it, so an
+    // exited row shows Restart without waiting for a tui.state frame (reconcile broadcasts none per record). A later
+    // broadcast still wins; the attached/activity overlay is kept.
+    for (const s of sessions) {
+      if (s.mode !== "tui" || (s.tuiState !== "running" && s.tuiState !== "exited")) continue;
+      tuiStates[s.id] = { ...tuiStates[s.id], state: s.tuiState };
+    }
     projects = listedProjects;
     if (gen !== undefined) app.guide.decide(listedProjects.length);
     recentProjects = listedRecent;

@@ -32,6 +32,7 @@ const fake = () => {
     archived: false,
     transcript: false,
     live: true,
+    tuiState: "running",
   } as unknown as SessionListItem;
   const mgr: TuiManager = {
     adapter: { missing: async () => false } as never,
@@ -62,12 +63,24 @@ const fake = () => {
         resize: (cols: number, rows: number) => calls.push(`resize:${cols}x${rows}`),
       };
     },
-    list: () => [row as unknown as TuiSessionRow],
+    list: () => [row as unknown as TuiSessionRow, exitedRow() as unknown as TuiSessionRow],
+    sessionCwd: (sessionId) => (sessionId === "tui-session-1" ? webRoot : undefined),
+    start: async () => void calls.push("start"),
+    ready: Promise.resolve(),
+    restart: async (sessionId, o) => {
+      calls.push(`restart:${sessionId}:${o?.fresh ? "fresh" : "resume"}`);
+      if (sessionId !== "tui-session-1") return { code: "session_not_found", message: `no TUI session ${sessionId}` };
+      return { session: { ...row, state: "running" } as unknown as SessionListItem };
+    },
     close: () => calls.push("close"),
+    closeProcess: () => calls.push("closeProcess"),
     onFifoChunk: () => {},
   };
   return { mgr, calls, row, listeners };
 };
+
+/** An exited TUI Session as the manager lists it: the idle row state, restartable. */
+const exitedRow = () => ({ id: "tui-session-2", cwd: webRoot, state: "idle", mode: "tui", title: "stopped", live: true, terminalId: "tui:tui-session-2", tuiState: "exited" });
 
 const webRoot = realpathSync(mkdtempSync(join(tmpdir(), "tui-web-")));
 writeFileSync(join(webRoot, "index.html"), "<h1>app</h1>");
@@ -126,6 +139,22 @@ describe("TUI frames over a real socket (fake manager)", () => {
     const listener = f.listeners.get("tui-session-1")?.values().next().value;
     listener?.onOutput(Buffer.from("live\n").toString("base64"));
     await new Promise((r) => setTimeout(r, 30));
+    ws.close();
+  });
+
+  it("the daemon starts the reconcile once; an exited session is listed (idle) and tui.restart answers over the wire", async () => {
+    const ws = await open();
+    const listed = await ask(ws, { type: "session.list" });
+    const sessions = (listed.find((m) => m.type === "reply") as { result: { sessions: SessionListItem[] } }).result.sessions ?? [];
+    expect(sessions.find((s) => s.id === "tui-session-2")).toMatchObject({ mode: "tui", state: "idle", tuiState: "exited" });
+    expect(f.calls.filter((c) => c === "start")).toHaveLength(1);
+    const out = await ask(ws, { type: "tui.restart", sessionId: "tui-session-1" });
+    expect((out.find((m) => m.type === "reply") as { result: { session: SessionListItem } }).result.session).toMatchObject({ id: "tui-session-1", mode: "tui", state: "running" });
+    const fresh = await ask(ws, { type: "tui.restart", sessionId: "tui-session-1", fresh: true });
+    expect(fresh.find((m) => m.type === "reply")).toBeTruthy();
+    expect(f.calls).toContain("restart:tui-session-1:fresh");
+    const gone = await ask(ws, { type: "tui.restart", sessionId: "nope" });
+    expect(gone.find((m) => m.type === "error")).toMatchObject({ code: "session_not_found" });
     ws.close();
   });
 

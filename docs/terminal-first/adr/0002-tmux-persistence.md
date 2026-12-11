@@ -16,8 +16,18 @@ TUI 的状态在 `claude` 进程内。浏览器关闭、网络断开、服务重
 - tmux server **惰性启动**：首次创建 Session 时拉起；daemon 退出**不杀** tmux（持久化意义所在）。
 - daemon 为每个 Session 保留**一个 Attach PTY**：输入只经它写入；`window-size latest` 让 tmux 跟随它。
 - 输出不走 tmux 客户端差分，而用 `pipe-pane` 把 pane 原始字节写入 FIFO，再进 RingBuffer 广播。
-- 服务启动时对账：存活 tmux → 重连；死 pane → `exited`；只收养**注册表内**的 `ccui_*` 会话（其余 tmux 会话不碰）；注册表外的孤儿 `ccui_*` 按 R6 收养；7 天清理。
+- 服务启动时对账：存活 tmux → 重连（`capture-pane` 回填）；死 pane → 记退出码后 `exited` 并清理墓碑；注册表的行而 tmux 已死 → `exited`；**无元数据的 `ccui_*` 会话收养**（其余 tmux 会话不碰，见下方 M1 修订）；超过 7 天的 `exited` 清理。
 - MVP 平台：WSL/Linux；Windows 原生（无 tmux）不在范围。
+
+## 修订（M1，2026-12-11）
+
+M1 把对账的收养语义收窄到 DESIGN §5 与 R6 的字面意思：**一个 `ccui_*` tmux 会话，若其 Session ID 没有注册表记录，就收养**（id 取 `ccui_` 后的 UUID，cwd 取 `pane_current_path`，名称取目录名）；**注册表的行绝不会仅凭一个 tmux 会话被重建**——行存在而 tmux 已死就是 `exited`。计划文档里“只收养注册表内的会话”与“收养注册表外的孤儿”两句话的矛盾以此为准。
+
+同时明确两件事：
+
+- **启动不对账 resume、不自动 attach**：存活会话只重连 runtime（FIFO 重接一次 + `capture-pane` 回填），列在列表里由操作者手动 Attach；没有元数据可续的对话不会自动续。
+- **重启的 resume 目标来自 transcript 现状，而非过期元数据**：重启只对 `exited` 会话开放，按 cwd 下最新 transcript（时间下限为会话 `createdAt − 60 s`；同一时刻的并列按文件的创建时间、再按大小/名字，因为 `/clear` 会在同一瞬间收尾旧文件并新建新文件）选 `--resume`；该文件不存在时回退到存储的 Claude Session ID（仍须文件存在），否则开新对话。TUI 内 `/clear` 造成的新 transcript 由 30 s 的漂移轮询（取“被存活 CLI 持有的最新 transcript”）或重启时的强制探测对上。
+- 注册表 `<stateDir>/tui-sessions.json`（0600）在 M1 不含 settings token（hooks 在 M2），M2 以附加字段加入，版本仍为 1；两个 daemon 共用一个 stateDir 仍是文档化的限制（无锁）。
 
 ## 后果
 
