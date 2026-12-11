@@ -43,9 +43,18 @@ export function createTuiArea(ctx: TuiAreaContext, conn: Connection): Area<TuiTy
     conn.send({ type: "tui.attach.result", reqId: msg.reqId, sessionId: msg.sessionId, terminalId, scrollback: attached.scrollback });
   };
 
+  /** A restarted session's cwd is a project too; the manager gates the path again (cwd_not_allowed when gone). */
+  const restart = async (msg: Msg<"tui.restart">, r: Respond) => {
+    const restarted = await tui.restart(msg.sessionId, { fresh: msg.fresh });
+    if (restarted && "code" in restarted) return r.fail(restarted.code, restarted.message);
+    addProject(restarted.session.cwd);
+    return r.reply(restarted);
+  };
+
   const handlers: Handlers<TuiTypes> = {
     "tui.create": create,
     "tui.attach": attach,
+    "tui.restart": restart,
     "tui.detach": async (msg, r) => {
       tui.detach(msg.sessionId, conn.ws);
       return r.reply({});

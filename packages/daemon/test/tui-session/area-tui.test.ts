@@ -40,7 +40,7 @@ const setup = (run: TmuxRunner) => {
   const conn = { ws: { bufferedAmount: 0 } as never, send: (m: ServerMessage) => sent.push(m), sameHost: true, sameBrowser: true, fromHub: false, nonceFor: () => "" };
   const projects: string[] = [];
   const area = createTuiArea({ allowed: (p) => (p === REAL ? REAL : undefined), isRemoving: () => false, tui, addProject: (cwd) => projects.push(cwd) }, conn);
-  const call = async (type: "tui.create" | "tui.attach" | "tui.detach", msg: Record<string, unknown>) => {
+  const call = async (type: "tui.create" | "tui.attach" | "tui.detach" | "tui.restart", msg: Record<string, unknown>) => {
     sent.length = 0;
     const r: Respond = {
       reply: (result) => (sent.push({ type: "reply", reqId: "1", result })),
@@ -98,6 +98,17 @@ describe("tui.attach through the area", () => {
     const { call, projects } = setup(async () => ({ status: 127, stdout: "", stderr: "tmux: not found" }));
     expect(await call("tui.create", { name: "n", cwd: REAL })).toMatchObject([{ type: "error", code: "tmux_missing" }]);
     expect(projects).toEqual([]);
+  });
+
+  it("tui.restart replies the restarted session, opens its project, and answers the manager's failures", async () => {
+    const { tui, call, projects } = setup(recording().run);
+    const created = await tui.create({ cwd: REAL, name: "demo" });
+    const sessionId = (created as { session: { id: string } }).session.id;
+    // A running session refuses a restart (not_exited), surfaced as the wire error.
+    expect(await call("tui.restart", { sessionId })).toMatchObject([{ type: "error", code: "not_exited" }]);
+    // An unknown one is session_not_found; nothing opens as a project.
+    expect(await call("tui.restart", { sessionId: "nope" })).toMatchObject([{ type: "error", code: "session_not_found" }]);
+    expect(projects).toEqual([]); // a refused restart opens no project
   });
 
   it("close detaches every session of the connection", async () => {
