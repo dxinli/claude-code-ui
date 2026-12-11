@@ -33,6 +33,8 @@
     active: boolean;
     focusShell: { current: boolean };
     focusTick: number;
+    /** Bumped to attach again without a reconnect (the TUI Session restarted: a new runtime behind the same xterm). */
+    reattachTick?: number;
     focusedOnly?: boolean;
     onSend?: (text: string) => void;
     attach(): Promise<{ scrollback: string }>;
@@ -44,7 +46,7 @@
     resize(cols: number, rows: number): void;
     detach(): void;
   }
-  let { status, title, cwd, active, focusShell, focusTick, focusedOnly = false, onSend, viewKey, attach, subscribeOutput, replay, input, resize, detach }: Props = $props();
+  let { status, title, cwd, active, focusShell, focusTick, reattachTick, focusedOnly = false, onSend, viewKey, attach, subscribeOutput, replay, input, resize, detach }: Props = $props();
 
   let box = $state.raw<HTMLDivElement>();
   let wrap = $state.raw<HTMLDivElement>();
@@ -197,6 +199,7 @@
   $effect(() => {
     const s = status;
     const v0 = term;
+    reattachTick; // a restart replaces the runtime behind this view: attach again, no reconnect needed
     if (s !== "connected" || !v0) return;
     const seq = ++attachSeq;
     untrack(() =>

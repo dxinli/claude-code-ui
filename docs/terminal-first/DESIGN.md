@@ -104,11 +104,12 @@ create → running ⇄ needs_input → idle
 - **退出**：`pane_dead` → `capture-pane -p -e` 回填 RingBuffer（若缓冲区不足）→ 记录退出码 → 保留元数据。
 - **重启**：仅 `exited` 可重启；默认 `--resume <Claude Session ID>`（以对账后的实况为准，见上条）；“新对话”换新 Claude Session ID；重启前杀掉残留 tmux。服务重启不自动 resume 最后对话：对账完成即列在列表，用户手动 Attach。
 - **对账**（启动时）：
-  - tmux 存活 → 重连 + `capture-pane` 回填；
-  - tmux 已死 → `exited`；
-  - 无元数据的 `ccui_*` → 收养（读 `pane_current_path`，生成名称）；
-  - 超过 7 天的 `exited` → 清理。
-- **元数据**：`<stateDir>/tui-sessions.json`（0600），只存 Session ID、名称、cwd、Claude Session ID、tmux 名、settings token； Transcript 仍是消息的唯一 store。
+  - tmux 存活 → 重连 + `capture-pane` 回填（重接一次 pipe-pane，旧 daemon 的 `cat` 先移除）；
+  - tmux 已死 → `exited`；死 pane 墓碑 → 记退出码后清理；
+  - 无元数据的 `ccui_*` → 收养（读 `pane_current_path`，生成名称；id 取 `ccui_<uuid>` 的 UUID）；
+  - 超过 7 天的 `exited` → 清理；
+  - 对账**不 attach、不 resume**：会话列在列表里，由操作者手动 Attach。
+- **元数据**：`<stateDir>/tui-sessions.json`（0600），只存 Session ID、名称、cwd、创建时间、状态、Claude Session ID，以及 `exited` 行的退出码/退出时间；tmux 名由 Session ID 派生（`ccui_<id>`），不重复存储。M1 **不含 settings token**（hooks 在 M2），M2 以附加字段加入、版本仍为 1。Transcript 仍是消息的唯一 store。
 
 ## 6. 数据流
 

@@ -180,3 +180,36 @@ describe("a TUI Session in the shell", () => {
     expect(asks().filter((m) => m.type === "tui.attach").length).toBeGreaterThanOrEqual(before);
   });
 });
+
+describe("a TUI Session that exited", () => {
+  const exited = () => ({ ...row, state: "idle", terminalId: `tui:${TUI}` });
+  it("shows Restart, sends tui.restart on the click, and re-attaches on the running broadcast", async () => {
+    replies["session.list"] = { sessions: [exited()], projects: ["/p/demo"] };
+    replies["tui.restart"] = { session: { ...row, state: "running" } };
+    location.hash = `#${TUI}`;
+    page = renderApp();
+    await frames();
+    // The pane follows the broadcast: exited, then the restart's running frame.
+    tuiState({ type: "tui.state", sessionId: TUI, state: "exited" });
+    await settle();
+    const restart = visible('[data-testid="tui-session-restart"]')[0];
+    expect(restart).toBeTruthy();
+    const attachesBefore = asks().filter((m) => m.type === "tui.attach").length;
+    restart!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await frames();
+    expect(asks().some((m) => m.type === "tui.restart" && m.sessionId === TUI)).toBe(true);
+    tuiState({ type: "tui.state", sessionId: TUI, state: "running" });
+    await frames();
+    expect(asks().filter((m) => m.type === "tui.attach").length).toBeGreaterThan(attachesBefore);
+    expect(visible('[data-testid="tui-session-restart"]')).toHaveLength(0);
+  });
+
+  it("a running TUI Session offers no Restart", async () => {
+    location.hash = `#${TUI}`;
+    page = renderApp();
+    await frames();
+    tuiState({ type: "tui.state", sessionId: TUI, state: "running" });
+    await settle();
+    expect(document.querySelector('[data-testid="tui-session-restart"]')).toBeFalsy();
+  });
+});

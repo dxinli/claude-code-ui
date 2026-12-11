@@ -990,5 +990,10 @@ export default {
   "tui.createHint": "Phiên TUI đang khởi động — gõ vào terminal; tin nhắn đầu không được gửi.",
   "tui.sessionMode": "Chế độ",
   "tui.newSessionDefault": "TUI",
+  // tui-session (M1): restarting an exited session
+  "tui.restart": "Khởi động lại",
+  "tui.restartFresh": "Cuộc trò chuyện mới",
+  "tui.restarting": "Đang khởi động lại…",
+  "tui.restartFailed": "Không thể khởi động lại phiên: {message}",
 } satisfies Partial<Messages>;
 
