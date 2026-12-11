@@ -70,6 +70,17 @@ export function createTuiArea(ctx: TuiAreaContext, conn: Connection): Area<TuiTy
       tui.detach(msg.sessionId, conn.ws);
       return r.reply({});
     },
+    /** M3: a user title that wins over the Transcript's; the manager persists it with the record. */
+    "tui.rename": async (msg, r) => {
+      const failed = tui.rename(msg.sessionId, msg.name);
+      return failed ? r.fail(failed.code, failed.message) : r.reply({});
+    },
+    /** M3: kill tmux + remove the record, settings and FIFO; never the Transcript (C5). The list refresh follows the
+     *  broadcast (`sessions.changed` with `deleted`), which closes every tab of the session. */
+    "tui.delete": async (msg, r) => {
+      const failed = await tui.delete(msg.sessionId);
+      return failed ? r.fail(failed.code, failed.message) : r.reply({});
+    },
   };
   return {
     handlers,

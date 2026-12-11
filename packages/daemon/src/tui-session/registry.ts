@@ -32,6 +32,8 @@ export type TuiMeta = {
   exitedAt?: number;
   /** M2: the loopback hook endpoint's per-session token; absent on a row created before hooks (reconcile fills it). */
   hookToken?: string;
+  /** M3: the user renamed this session; the name wins over a Transcript-derived title (adoption never overrides it). */
+  userTitle?: true;
 };
 
 export type TuiRegistryData = { version: 1; sessions: TuiMeta[] };
@@ -52,6 +54,8 @@ const normalise = (raw: unknown): TuiMeta | undefined => {
   const out: TuiMeta = { sessionId: r.sessionId, claudeSessionId: r.claudeSessionId, name: r.name, cwd: r.cwd, createdAt: r.createdAt, state: r.state };
   // An invalid token is dropped, the row kept (hooks regenerate on the next reconcile; the session is unaffected).
   if (typeof r.hookToken === "string" && HOOK_TOKEN.test(r.hookToken)) out.hookToken = r.hookToken;
+  // M3: only the literal true marks a user title; any other value is dropped and the row kept.
+  if (r.userTitle === true) out.userTitle = true;
   // Tombstone fields belong to an exited row only: a running row's are dropped, reconcile decides it is alive.
   if (r.state === "exited") {
     if (isNum(r.exitCode)) out.exitCode = r.exitCode;
@@ -61,11 +65,12 @@ const normalise = (raw: unknown): TuiMeta | undefined => {
 };
 
 /** The persisted fields of a record (runtime state — listeners, pollers, the ring — never reaches the file). */
-export const metaOf = (r: Pick<TuiMeta, "sessionId" | "claudeSessionId" | "name" | "cwd" | "createdAt" | "state"> & { exitCode?: number; exitedAt?: number; hookToken?: string }): TuiMeta => {
+export const metaOf = (r: Pick<TuiMeta, "sessionId" | "claudeSessionId" | "name" | "cwd" | "createdAt" | "state"> & { exitCode?: number; exitedAt?: number; hookToken?: string; userTitle?: true }): TuiMeta => {
   const out: TuiMeta = { sessionId: r.sessionId, claudeSessionId: r.claudeSessionId, name: r.name, cwd: r.cwd, createdAt: r.createdAt, state: r.state };
   if (r.exitCode !== undefined) out.exitCode = r.exitCode;
   if (r.exitedAt !== undefined) out.exitedAt = r.exitedAt;
   if (typeof r.hookToken === "string" && HOOK_TOKEN.test(r.hookToken)) out.hookToken = r.hookToken;
+  if (r.userTitle === true) out.userTitle = true;
   return out;
 };
 
