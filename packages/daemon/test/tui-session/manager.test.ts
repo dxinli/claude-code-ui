@@ -159,7 +159,12 @@ describe("state and teardown", () => {
 });
 
 describe("the persisted registry (M1)", () => {
-  const registryOf = (dir: string) => JSON.parse(readFileSync(join(dir, "tui-sessions.json"), "utf8")).sessions as Record<string, unknown>[];
+  // The M2 hookToken is covered by manager-hooks.test.ts; these M1 row assertions compare the metadata.
+  const registryOf = (dir: string) =>
+    JSON.parse(readFileSync(join(dir, "tui-sessions.json"), "utf8")).sessions.map((r: Record<string, unknown>) => {
+      delete r.hookToken;
+      return r;
+    }) as Record<string, unknown>[];
 
   it("create saves the row 0600 with the session's ids and cwd", async () => {
     const { mgr, dir } = setup();

@@ -1,5 +1,6 @@
 // @module-tag user-visible
 import { type AddressInfo } from "node:net";
+import { request as httpRequest } from "node:http";
 import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -64,6 +65,9 @@ const fake = () => {
       };
     },
     list: () => [row as unknown as TuiSessionRow, exitedRow() as unknown as TuiSessionRow],
+    hook: () => "ok",
+    transcript: async () => ({ parts: [] }),
+    hooksReady: () => {},
     sessionCwd: (sessionId) => (sessionId === "tui-session-1" ? webRoot : undefined),
     start: async () => void calls.push("start"),
     ready: Promise.resolve(),
@@ -174,6 +178,38 @@ describe("TUI frames over a real socket (fake manager)", () => {
     expect(f.calls).toContain("resize:100x40");
     await ask(ws, { type: "terminal.close", terminalId: "tui:tui-session-1" });
     expect(f.calls).toContain("detach:tui-session-1");
+    ws.close();
+  });
+});
+
+describe("the M2 hook endpoint and transcript request in the real daemon ladder", () => {
+  const SESSION = "faad1111-2222-3333-4444-555555555555";
+  const TOKEN = "a".repeat(64);
+  const hookUrl = `/api/hooks/${SESSION}/${TOKEN}`;
+  const httpReply = (path: string, o: { method?: string; headers?: Record<string, string>; body?: string } = {}) =>
+    new Promise<{ status: number; text: string }>((resolve, reject) => {
+      const req = httpRequest({ host: "127.0.0.1", port: port(), path, method: o.method ?? "POST", headers: o.headers }, (res) => {
+        let text = "";
+        res.setEncoding("utf8");
+        res.on("data", (d) => (text += d));
+        res.on("end", () => resolve({ status: res.statusCode ?? 0, text }));
+      });
+      req.on("error", reject);
+      if (o.body !== undefined) req.write(o.body);
+      req.end();
+    });
+
+  it("accepts a POST with 200 {} before /auth and static serving, and rejects other methods/browsers", async () => {
+    expect(await httpReply(hookUrl, { body: "{}" })).toEqual({ status: 200, text: "{}" });
+    expect((await httpReply(hookUrl, { method: "GET" })).status).toBe(405);
+    expect((await httpReply(hookUrl, { headers: { origin: "http://evil.example" }, body: "{}" })).status).toBe(403);
+    expect((await httpReply("/api/hooks/nope/x", { body: "{}" })).status).toBe(404);
+  });
+
+  it("tui.transcript is a request/reply on the socket (the fake manager answers the wire shape)", async () => {
+    const ws = await open();
+    const out = await ask(ws, { type: "tui.transcript", sessionId: "tui-session-1" });
+    expect(out.find((m) => m.type === "reply")).toMatchObject({ result: { parts: [] } });
     ws.close();
   });
 });

@@ -56,6 +56,7 @@ import { listModels, queuedQuery, type QuestionStore, Session, type SessionSetti
 import { createTerminals } from "./terminals.ts";
 import { claudeBin } from "./claude-bin.ts";
 import { createTuiManager, type TuiManager } from "./tui-session/manager.ts";
+import { createHookEndpoint, type HookEndpoint } from "./tui-hooks/endpoint.ts";
 import { ConfigError, createConfig, runCli, timed, type CliRunner} from "./config.ts";
 import { createPlugins } from "./plugins.ts";
 import { addonAssetHeaders, addonHeaders, createAddons } from "./addons.ts";
@@ -974,10 +975,20 @@ export function createDaemon(opts: {
    * Stat-gated: the main chain is rebuilt only after its file changed, from the lines appended since the last read; a run is
    * read again only after its file changed. A transcript not at the expected path (long cwd) is read whole by the SDK.
    */
-  async function readTranscript(id: string, listedCwd: string): Promise<Transcript> {
+  async function readTranscript(id: string, listedCwd: string, o: { keep?: boolean } = {}): Promise<Transcript> {
     const cwd = transcriptCwd(id, listedCwd);
     const cache: Cache = caches.get(id) ?? { tail: new JsonlTail(), runs: new Map() };
-    if (mirrors.has(id)) caches.set(id, cache);
+    // `keep` (the TUI transcript panel) reuses the incremental JsonlTail across reads: a growing transcript parses only
+    // its appended lines, not the whole file on every panel refetch.
+    if (mirrors.has(id) || o.keep) caches.set(id, cache);
+    if (o.keep && caches.size > 32) {
+      for (const key of caches.keys()) {
+        if (key !== id && !mirrors.has(key)) {
+          caches.delete(key);
+          break;
+        }
+      }
+    }
     const file = transcriptFile(projectsDir, cwd, id);
     // Taken before the read: a write during it changes the stamp, so the next read takes it.
     const stamp = await fileStamp(file);
@@ -2398,9 +2409,12 @@ export function createDaemon(opts: {
     stream.pipe(res);
   };
 
+  /** The M2 hook route runs in the ladder before `/auth` and static files; assigned once the manager exists. */
+  let handleHook: HookEndpoint | undefined;
   const http = createServer((req, res) => {
     let path: string;
     const rawPath = (req.url ?? "/").split("?")[0] ?? "";
+    if (handleHook?.(req, res)) return;
     if (rawPath === "/opencode-mcp") return void serveOpenCodeMcp(req, res).catch((err) => (console.error("opencode-mcp failed:", (err as Error).message), res.headersSent || res.writeHead(500), res.end()));
     if (rawPath.startsWith("/media/")) {
       const m = /^\/media\/([0-9a-f]{32})\/[^/]*$/.exec(rawPath);
@@ -2531,7 +2545,21 @@ export function createDaemon(opts: {
       claudeBin: () => opts.claudeBin ?? claudeBin(),
       broadcast,
       addProject,
+      // M2: the loopback base URL is known only after listen; settings are (re)written then by hooksReady().
+      hookBase: () => {
+        const a = http.address();
+        return a && typeof a === "object" ? `http://127.0.0.1:${a.port}` : undefined;
+      },
+      // M2: the timeline reader reuses the daemon's incremental transcript read (read-only, C5).
+      mainOf: (ref) => readTranscript(ref.id, ref.cwd, { keep: true }).then((t) => t.main),
     });
+  // The M2 loopback hook endpoint (ADR-0008): per-session token, in-memory state update, no await on the CLI's path.
+  handleHook = createHookEndpoint({
+    hook: (sessionId, token, payload) => tui.hook(sessionId, token, payload),
+    sameMachine,
+    log: (message) => console.log(message),
+  });
+  http.once("listening", () => tui.hooksReady?.());
   // The startup reconcile (ADR-0002): fire-and-forget, never blocks `listen`; a browser connecting mid-reconcile gets
   // the rows on `sessions.changed`. It never attaches or resumes (A1 step 4).
   void tui.start?.().catch((e: unknown) => console.error("tui: startup reconcile failed:", e));

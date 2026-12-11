@@ -83,7 +83,11 @@ export interface ConnSlice { // S1, app-connection.svelte.ts
   readonly settingsChanged: number; readonly configChanged: Record<string, number>; reloadFailed: Set<string>; reposSeq: number;
   readonly plan: PlanUsage | null; readonly accountUsage: Record<string, PlanUsage | null>;
   /** TUI Session state per session id, fed by the tui.state broadcasts (M0's TUI pane reads it; SDK sessions never appear here). */
-  readonly tuiStates: Record<string, { state: "running" | "needs_input" | "idle" | "exited"; attached?: boolean; activity?: string }>;
+  readonly tuiStates: Record<string, { state: "running" | "needs_input" | "idle" | "exited"; attached?: boolean; activity?: string; hooks?: "ok" | "degraded" | "unknown" }>;
+  /** The display-only permission card per TUI Session (M2): the web never answers it. */
+  readonly tuiCards: Record<string, import("@claude-ui/protocol").PermissionCard>;
+  /** transcript.changed counters per TUI Session: the read-only panel refetches on a bump. */
+  readonly transcriptTicks: Record<string, number>;
   update: UpdateInfo | undefined; readonly updateShown: number; stale: string | undefined; dismissStale(): void;
   readonly sideOf: ReturnType<typeof sideLookup>; readonly sideState: { of: (cwd: string) => NonNullable<ListResult["sides"]>[number] | undefined; act: (side: string, setup?: "needed" | "updateRemote") => void };
   sideArg(cwd: string): { side?: string };

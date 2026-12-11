@@ -3,10 +3,11 @@
 // input/resize → replay). M1: the registry is the source of truth for which sessions exist; `start()` reconciles tmux
 // reality once, never blocking `listen`, and never attaching or resuming (A1 step 4); `restart()` starts an exited
 // session again from transcript reality (Q4/Q5); a 30 s drift poll re-reconciles a `/clear` inside the TUI.
-import { randomUUID } from "node:crypto";
-import { existsSync, statSync } from "node:fs";
-import type { ServerMessage, SessionListItem } from "@claude-ui/protocol";
-import { tuiTerminalId } from "@claude-ui/protocol";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { existsSync, readdirSync, statSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
+import type { ServerMessage, SessionListItem, TuiTranscriptResult } from "@claude-ui/protocol";
+import { TUI_TRANSCRIPT_PARTS_MAX, tuiTerminalId } from "@claude-ui/protocol";
 import { createTuiRuntime, type TuiRuntime } from "./runtime.ts";
 import type { IPty } from "node-pty";
 import { createTmuxAdapter, startCommand, type TmuxAdapter, type TmuxAdapterOptions } from "./tmux.ts";
@@ -15,6 +16,11 @@ import { TUI_RING_BUFFER_BYTES, TuiRingBuffer } from "./ring-buffer.ts";
 import { createRegistry, metaOf } from "./registry.ts";
 import { decide, tmuxNameOf, type PaneInfo } from "./reconcile.ts";
 import { createTranscriptProbe, resumeTarget, type TranscriptProbe } from "./transcript-probe.ts";
+import { projectFolder, transcriptFile, UUID } from "../claude-catalogue.ts";
+import { parseHook } from "../tui-hooks/events.ts";
+import { expireCard, initialHookState, reduce, type HookLiveState } from "../tui-hooks/state.ts";
+import { createTimelineReader, type TimelineRef } from "../tui-hooks/timeline.ts";
+import { HOOK_SCRIPT_NAME, hookToken, hookUrl, removeSettings, settingsJson, writeHookScript, writeSettings } from "../tui-hooks/settings.ts";
 
 /** One manager failure as the wire sees it (dispatch answers it via r.fail). */
 export type TuiManagerFailure = { code: string; message: string };
@@ -47,6 +53,16 @@ export type TuiManagerOptions = TmuxAdapterOptions & {
   spawnPty?: (file: string, args: string[], opts: Record<string, unknown>) => IPty;
   writeMaster?: (fd: number, chunk: Buffer) => number;
   makeSource?: (path: string) => FifoSource;
+  /** M2: the loopback base URL (`http://127.0.0.1:<port>`); undefined before `listen` or when hooks are off. */
+  hookBase?: () => string | undefined;
+  /** M2: the per-session settings folder (default `<stateDir>/settings`). */
+  hooksDir?: string;
+  /** M2: the transcript read seam (the daemon's readTranscript main chain); absent: `tui.transcript` stays empty. */
+  mainOf?: (ref: TimelineRef) => Promise<readonly unknown[]>;
+  /** M2: the no-accepted-hook health window (default 20 s; tests shorten it). */
+  hookHealthMs?: number;
+  /** M2: the display-only permission card's TTL (default 5 s, matching the CLI's PermissionRequest HTTP timeout). */
+  cardTtlMs?: number;
 };
 
 /** The registry row the protocol export merges into session.list (Q6: merge only here, listSessions stays SDK, C10). */
@@ -62,6 +78,8 @@ export type TuiRecord = {
   state: "running" | "exited";
   exitCode?: number;
   exitedAt?: number;
+  /** M2: the persisted per-session hook token (the loopback credential; never sent to a client). */
+  hookToken?: string;
   /** Absent for an exited record (nothing runs; attach is session_not_found). */
   runtime?: TuiRuntime;
   listeners: Map<object, TuiListener>;
@@ -69,6 +87,27 @@ export type TuiRecord = {
   exited?: boolean;
   /** Consecutive polls that saw a dead pane whose exit status was not readable yet (a signal-killed pane never reports one). */
   deadNoCode?: number;
+  /** M2 runtime base state (`running`/`needs_input`/`idle`) and its one display-only card; never persisted. */
+  live: HookLiveState;
+  /** M2 hook channel health for this pane (not the persisted session state). */
+  hooks: "ok" | "degraded" | "unknown";
+  /** M2: the timer that marks the channel degraded when no hook arrives while the runtime starts. */
+  hookHealthTimer?: NodeJS.Timeout;
+  /** M2: the 5 s permission card TTL. */
+  cardTimer?: NodeJS.Timeout;
+  /** M2: the validated transcript path a hook reported (runtime only; /clear changes it). */
+  transcriptPath?: string;
+  /** M2: the transcript stamp at the last change broadcast. */
+  transcriptStamp?: string;
+  /** M2: the last transcript.changed broadcast (rate limit). */
+  transcriptAt?: number;
+  /** M2: the 250 ms debounced transcript check after a hook. */
+  transcriptTimer?: NodeJS.Timeout;
+  /** M2: the last derived title was applied (or the default was reset by /clear). */
+  titleAdopted?: boolean;
+  /** M2: a SessionEnd announced `exited`; the runtime stays ≤5 s for pane_dead_status, then `markExited` finalizes. */
+  hookExited?: boolean;
+  hookExitTimer?: NodeJS.Timeout;
   /** The one exit path: state exited, the poll stopped, tui.state broadcast, the registry saved. */
   setExited: () => void;
 };
@@ -84,6 +123,17 @@ export type TuiManager = {
   terminal(id: string): { sessionId: string; write(data: string): "unknown_terminal" | "input_backlog" | "write_failed" | undefined; resize(cols: number, rows: number): void } | undefined;
   /** The protocol-export rows (Q6): every record, stopped ones included (exited maps to the idle row state). */
   list(): TuiSessionRow[];
+  /**
+   * M2: one accepted hook payload, synchronously (no fs, no await: the CLI waits on the permission path). Returns
+   * `not_found` for an unknown session and `unauthorized` for a bad token; any internal throw after the token check is
+   * caught and still answers `ok` (a valid hook can never fail the TUI, C6). State/card frames are broadcast from here;
+   * transcript/title work is scheduled, never awaited.
+   */
+  hook(sessionId: string, token: string, payload: unknown): "ok" | "not_found" | "unauthorized";
+  /** M2: the read-only transcript page; fails `session_not_found` / `bad_request` like the wire. */
+  transcript(sessionId: string, o?: { before?: string; limit?: number }): Promise<TuiTranscriptResult | TuiManagerFailure>;
+  /** M2: after `listen`, re-inject every record's settings with the real port and sweep orphan files. */
+  hooksReady(): void;
   /** The cwd a stored session runs in (the area's `isRemoving` gate on restart); undefined when unknown. */
   sessionCwd(sessionId: string): string | undefined;
   /** The startup reconcile (ADR-0002): idempotent, non-blocking, never attaches or resumes. */
@@ -115,11 +165,305 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
   /** After close(): no async continuation (a drift tick, a reconcile in flight) may mutate records or save the registry. */
   let closed = false;
 
-  /** The wire row of one record (Q6 shape): an exited session is the idle row state (protocol list semantics). */
+  // ---- M2: hook channel, live state and the read-only transcript -------------------------------------------------------
+
+  /** The per-session settings folder (inside the daemon's private state dir; never static-served). */
+  const hooksDir = o.hooksDir ?? join(o.stateDir, "settings");
+  const hookHealthMs = o.hookHealthMs ?? 20_000;
+  const cardTtlMs = o.cardTtlMs ?? 5_000;
+  const reader = o.mainOf ? createTimelineReader({ mainOf: o.mainOf }) : undefined;
+  const settingsFileOf = (sessionId: string) => join(hooksDir, `${sessionId}.json`);
+  const digest = (t: string) => createHash("sha256").update(t).digest();
+  /** Timing-safe token compare (the server's auth pattern): a malformed token is just a mismatch. */
+  const tokenOk = (given: string, expected: string) => typeof given === "string" && timingSafeEqual(digest(given), digest(expected));
+  const defaultName = (cwd: string) => basename(cwd) || cwd;
+  let settingsWarned = false;
+
+  /** The base state the wire sees: an exited row is `exited`, a running one its live hook state. */
+  const stateOf = (r: TuiRecord) => (r.state === "exited" ? ("exited" as const) : r.live.live);
+  /** The tui.state frame: live base state + activity + hook health. `attached` is carried on every frame (the listener
+   *  count): a hook-driven state frame without it would erase the badge in a client that merges field by field. */
+  const stateFrame = (r: TuiRecord, attached = r.listeners.size > 0): ServerMessage => ({
+    type: "tui.state",
+    sessionId: r.sessionId,
+    state: stateOf(r),
+    ...(r.state !== "exited" && r.live.activity !== undefined && { activity: r.live.activity }),
+    hooks: r.hooks,
+    attached,
+  });
+  const broadcastState = (r: TuiRecord, attached?: boolean) => broadcast(stateFrame(r, attached));
+
+  /** Fills a missing token (reconcile migration); true when the registry must be saved. */
+  const ensureToken = (r: TuiRecord): boolean => {
+    if (r.hookToken) return false;
+    r.hookToken = hookToken();
+    return true;
+  };
+
+  /** Writes the shared script and this session's settings (0600). False: no base yet or a write failed; never throws. */
+  const injectSettings = (r: TuiRecord): boolean => {
+    const base = o.hookBase?.();
+    if (!base || !r.hookToken) return false;
+    try {
+      const script = writeHookScript(hooksDir);
+      writeSettings(settingsFileOf(r.sessionId), settingsJson(hookUrl(base, r.sessionId, r.hookToken), { node: process.execPath, script }));
+      return true;
+    } catch (e) {
+      if (!settingsWarned) {
+        settingsWarned = true;
+        console.warn(`tui: hook settings are unavailable; activity degrades (the terminal is unaffected): ${(e as Error).message}`);
+      }
+      return false;
+    }
+  };
+
+  /** Removes settings of sessions no longer in the registry (the shared script stays). Never before the registry
+   *  records exist (an empty pre-reconcile map would sweep every live session), and never a create still in flight:
+   *  `create()` writes its settings before it puts the record in the map. */
+  let reconciled = false;
+  const creating = new Set<string>();
+  const sweepSettings = () => {
+    if (!reconciled) return;
+    try {
+      for (const name of readdirSync(hooksDir)) {
+        if (name === HOOK_SCRIPT_NAME) continue;
+        const m = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.json$/i.exec(name);
+        if (m && !records.has(m[1]!) && !creating.has(m[1]!)) removeSettings(join(hooksDir, name));
+      }
+    } catch {}
+  };
+
+  /** M2 registry migration: every record gets a token (committed once), and orphan settings files go. */
+  const ensureAllTokens = () => {
+    let changed = false;
+    for (const rec of records.values()) if (ensureToken(rec)) changed = true;
+    if (changed) commit();
+    sweepSettings();
+  };
+
+  /** Marks the channel healthy on the first accepted hook; a later missing event cannot silently keep it "ok". */
+  const markHooksOk = (r: TuiRecord) => {
+    clearTimeout(r.hookHealthTimer);
+    r.hookHealthTimer = undefined;
+    if (r.hooks === "ok") return;
+    r.hooks = "ok";
+    broadcastState(r);
+  };
+
+  /** While a runtime starts, no accepted hook for `hookHealthMs` means the channel is degraded (sidebars only). */
+  const armHealth = (r: TuiRecord) => {
+    clearTimeout(r.hookHealthTimer);
+    r.hookHealthTimer = setTimeout(() => {
+      if (closed || r.exited || r.state !== "running" || r.hooks === "ok") return;
+      r.hooks = "degraded";
+      broadcastState(r);
+    }, hookHealthMs);
+    r.hookHealthTimer.unref?.();
+  };
+
+  /** Resolves the open card (if any) and broadcasts its outcome; clears the TTL. */
+  const closeCard = (r: TuiRecord, decision: "allow" | "deny" | "timeout", cardId?: string) => {
+    clearTimeout(r.cardTimer);
+    r.cardTimer = undefined;
+    const card = r.live.card;
+    if (!card || (cardId !== undefined && card.cardId !== cardId)) return;
+    r.live = { ...r.live, card: undefined };
+    broadcast({ type: "permission.resolved", sessionId: r.sessionId, cardId: card.cardId, decision });
+  };
+
+  /** A real SessionEnd: UI exits now, the runtime stays at most 5 s so pane_dead_status can still fill the exit code. */
+  const onHookExit = (r: TuiRecord) => {
+    if (r.exited || r.hookExited) return;
+    r.hookExited = true;
+    closeCard(r, "timeout");
+    clearTimeout(r.cardTimer);
+    r.state = "exited";
+    if (r.exitedAt === undefined) r.exitedAt = now();
+    commit();
+    broadcast(stateFrame(r));
+    clearTimeout(r.hookExitTimer);
+    r.hookExitTimer = setTimeout(() => {
+      if (!closed && !r.exited) markExited(r);
+    }, 5_000);
+    r.hookExitTimer.unref?.();
+  };
+
+  /** The transcript path of a record: an adopted hook path (only while it still names this record's Claude Session ID),
+   *  else `<projects>/<folder>/<claudeSessionId>.jsonl`. It NEVER adopts a probe candidate: a fresh session's own file
+   *  does not exist until its first prompt, and the newest file in the folder can be a previous conversation (and its
+   *  title). The hookless /clear safety net is the 30 s drift poll, which only adopts a transcript a live CLI holds. */
+  const resolveTranscriptPath = (r: TuiRecord): string | undefined => {
+    if (!o.projectsDir) return undefined;
+    if (r.transcriptPath) {
+      // A `/clear` without hooks (drift) or an id adopted from SessionStart invalidates the old path.
+      if (basename(r.transcriptPath) === `${r.claudeSessionId}.jsonl`) return r.transcriptPath;
+      r.transcriptPath = undefined;
+      r.transcriptStamp = undefined;
+    }
+    return transcriptFile(o.projectsDir, r.cwd, r.claudeSessionId);
+  };
+
+  /** The first derived title wins over the default folder name only (a user-given name stays). */
+  const adoptTitle = (r: TuiRecord, title: string | undefined): boolean => {
+    if (!title || r.titleAdopted || r.name !== defaultName(r.cwd)) return false;
+    r.name = title;
+    r.titleAdopted = true;
+    commit();
+    broadcast({ type: "sessions.changed" });
+    return true;
+  };
+
+  /** The transcript stat: stamps the baseline, broadcasts a relevant change (at most once per 500 ms) and adopts a title. */
+  const checkTranscript = async (r: TuiRecord) => {
+    if (closed || r.exited || r.state !== "running" || !o.projectsDir) return;
+    const file = resolveTranscriptPath(r);
+    if (!file || closed) return;
+    let stamp = "";
+    try {
+      const st = statSync(file);
+      stamp = `${st.size}:${st.mtimeMs}`;
+    } catch {}
+    if (r.transcriptStamp === undefined) r.transcriptStamp = stamp;
+    else if (stamp !== r.transcriptStamp) {
+      r.transcriptStamp = stamp;
+      const at = now();
+      if (r.transcriptAt === undefined || at - r.transcriptAt >= 500) {
+        r.transcriptAt = at;
+        broadcast({ type: "transcript.changed", sessionId: r.sessionId });
+      }
+    }
+    // A title may only come from this record's OWN transcript, never from a stale/other conversation's file. It is
+    // attempted even when the stamp did not change: a hookless /clear drift clears the stamp and the first prompt may
+    // already be in the new file (the reader's stamp cache makes the repeat cheap).
+    if (reader && basename(file) === `${r.claudeSessionId}.jsonl`) {
+      try {
+        adoptTitle(r, await reader.title({ file, id: r.claudeSessionId, cwd: r.cwd }));
+      } catch {}
+    }
+  };
+  /** An accepted hook schedules a check 250 ms later (the transcript is written just after the event). */
+  const scheduleTranscriptCheck = (r: TuiRecord) => {
+    clearTimeout(r.transcriptTimer);
+    r.transcriptTimer = setTimeout(() => void checkTranscript(r), 250);
+    r.transcriptTimer.unref?.();
+  };
+
+  /** The 1 s transcript stamp poll while any record runs (the side panel refetches on its frames, never pushes). */
+  let transcriptPoll: NodeJS.Timeout | undefined;
+  const startTranscriptPoll = () => {
+    if (closed || transcriptPoll || !o.projectsDir) return;
+    transcriptPoll = setInterval(() => {
+      for (const rec of records.values()) if (rec.state === "running" && rec.runtime && !rec.exited) void checkTranscript(rec);
+    }, 1_000);
+    transcriptPoll.unref?.();
+  };
+
+  /** A fresh runtime starts with the current stamp as its baseline: only writes from now on are "changed". */
+  const baselineTranscript = (r: TuiRecord) => {
+    r.transcriptStamp = undefined;
+    if (!o.projectsDir) return;
+    const file = r.transcriptPath ?? transcriptFile(o.projectsDir, r.cwd, r.claudeSessionId);
+    try {
+      const st = statSync(file);
+      r.transcriptStamp = `${st.size}:${st.mtimeMs}`;
+    } catch {
+      r.transcriptStamp = "";
+    }
+  };
+
+  /** One accepted payload: token-checked by `hook`, applied synchronously; transcript/title work is scheduled. */
+  const applyHook = (r: TuiRecord, payload: unknown) => {
+    if (r.exited) return;
+    const ev = parseHook(payload);
+    if (!ev) return;
+    markHooksOk(r);
+    const prev = r.live;
+    const { next, effect } = reduce(prev, ev, { now: now(), newId: () => randomUUID() });
+
+    // SessionStart is the authoritative id (including /clear's new one). A transcript_path is trusted only inside this
+    // record's own project folder and named after that id.
+    if (effect.adopt) {
+      const id = effect.adopt.claudeSessionId;
+      if (UUID.test(id) && id !== r.claudeSessionId) {
+        // A title that came from the previous conversation must not stick: the row goes back to its folder name until
+        // the new conversation's first prompt names it. M2 has no rename, so a restored name that is not the folder
+        // name came from a transcript (M3's user-title flag will refine this).
+        const hadAdoptedTitle = r.titleAdopted || r.name !== defaultName(r.cwd);
+        r.claudeSessionId = id;
+        r.transcriptPath = undefined;
+        r.transcriptStamp = undefined;
+        r.titleAdopted = false;
+        if (hadAdoptedTitle) {
+          r.name = defaultName(r.cwd);
+          broadcast({ type: "sessions.changed" });
+        }
+        commit();
+      }
+    }
+    if (ev.transcriptPath && ev.sessionId && o.projectsDir) {
+      try {
+        const file = resolve(ev.transcriptPath);
+        const folder = resolve(o.projectsDir, projectFolder(r.cwd));
+        if (dirname(file) === folder && basename(file) === `${ev.sessionId}.jsonl`) r.transcriptPath = file;
+      } catch {}
+    }
+    r.live = next;
+
+    if (effect.titleReset !== undefined) {
+      r.name = effect.titleReset;
+      r.titleAdopted = false;
+      commit();
+      broadcast({ type: "sessions.changed" });
+    }
+    if (effect.resolveCard) {
+      // The reducer already removed the card from `next`; the previous card's id is in the effect.
+      clearTimeout(r.cardTimer);
+      r.cardTimer = undefined;
+      broadcast({ type: "permission.resolved", sessionId: r.sessionId, cardId: effect.resolveCard.cardId, decision: effect.resolveCard.decision });
+    }
+    if (effect.openCard) {
+      broadcast({ type: "permission", sessionId: r.sessionId, card: effect.openCard });
+      clearTimeout(r.cardTimer);
+      r.cardTimer = setTimeout(() => {
+        if (closed) return;
+        const expired = expireCard(r.live);
+        if (expired.changed) {
+          r.live = expired.next;
+          broadcast({ type: "permission.resolved", sessionId: r.sessionId, cardId: expired.effect.resolveCard!.cardId, decision: "timeout" });
+        }
+      }, cardTtlMs);
+      r.cardTimer.unref?.();
+    }
+    if (effect.transcriptChanged) broadcast({ type: "transcript.changed", sessionId: r.sessionId });
+    // Broadcast the base state only when it (or the card/activity) actually changed, and after a card frame.
+    if (next !== prev && (next.live !== prev.live || next.activity !== prev.activity || next.card?.cardId !== prev.card?.cardId)) broadcastState(r);
+    if (effect.exited) {
+      onHookExit(r);
+      return;
+    }
+    scheduleTranscriptCheck(r);
+  };
+
+  const hook = (sessionId: string, token: string, payload: unknown): "ok" | "not_found" | "unauthorized" => {
+    const r = records.get(sessionId);
+    if (!r) return "not_found";
+    if (!r.hookToken || !tokenOk(token, r.hookToken)) return "unauthorized";
+    try {
+      applyHook(r, payload);
+    } catch (e) {
+      // A valid-token hook can never fail the CLI: log one redacted line, still answer 200. Never the body/token.
+      // No session id/path here either (the hook endpoint's rule: logs carry no per-session secret-bearing path).
+      console.warn(`tui: hook handling failed: ${(e as Error).message}`);
+    }
+    return "ok";
+  };
+
+  /** The wire row of one record (Q6 shape): an exited session is the idle row state (protocol list semantics), a running
+   *  one carries its live hook state so a fresh page shows the right header before the first broadcast. */
   const row = (r: TuiRecord): TuiSessionRow => ({
     id: r.sessionId,
     cwd: r.cwd,
-    state: r.state === "exited" ? "idle" : "running",
+    state: r.state === "exited" ? "idle" : r.live.live,
     model: "default",
     permissionMode: "default",
     effort: "default",
@@ -133,7 +477,7 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
     live: true,
     // The base state on the row itself: a page load or a daemon restart seeds the header from the list, so an exited
     // row shows Restart without waiting for a tui.state frame that reconcile does not send (M1 review).
-    tuiState: r.state,
+    tuiState: r.state === "exited" ? "exited" : r.live.live,
   });
 
   const record = (sessionId: string): TuiRecord | undefined => records.get(sessionId);
@@ -195,6 +539,9 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
       } catch {}
     if (screen) runtime.seedRing(Buffer.from(screen));
     runtime.start();
+    // M2: the transcript baseline, and the no-hook health window (a hookless/orphan pane degrades, never blocks).
+    baselineTranscript(rec);
+    if (rec.hooks !== "degraded") armHealth(rec);
     // The exit poll (DESIGN section 6.3): pane_dead is the signal; unref'd, cleared on exit and close.
     clearInterval(rec.poll);
     rec.poll = setInterval(() => void pollExit(rec), STATE_POLL_MS);
@@ -206,6 +553,10 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
   const dropRuntime = (rec: TuiRecord) => {
     clearInterval(rec.poll);
     rec.poll = undefined;
+    clearTimeout(rec.hookExitTimer);
+    clearTimeout(rec.hookHealthTimer);
+    clearTimeout(rec.transcriptTimer);
+    rec.hookExitTimer = rec.hookHealthTimer = rec.transcriptTimer = undefined;
     for (const l of rec.listeners.values()) l.detach?.();
     rec.listeners.clear();
     rec.runtime?.close();
@@ -228,43 +579,72 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
     let created = false; // new-session ran: a later failure kills it, never leaving an unmanaged tombstone
     // DESIGN section 7: the tmux name carries the whole Session ID (reconcile maps it back unambiguously).
     const tmuxName = tmuxNameOf(sessionId);
+    // M2: the per-session token and settings are written BEFORE the CLI starts (`--settings` is read once at start).
+    const rec: TuiRecord = {
+      sessionId,
+      claudeSessionId,
+      name,
+      cwd,
+      createdAt: now(),
+      state: "running",
+      listeners: new Map(),
+      setExited: () => {},
+      hookToken: hookToken(),
+      live: initialHookState(),
+      hooks: "unknown",
+    };
+    rec.setExited = () => markExited(rec);
+    // A reconcile sweep may run while this create awaits tmux: its settings file exists before its record does.
+    creating.add(sessionId);
+    const injected = injectSettings(rec);
+    // C6: a missing/unwritable settings folder never fails the session; the sidebars degrade instead.
+    if (!injected) rec.hooks = "degraded";
     try {
       await adapter.ensureConfig();
-      await adapter.newSession(tmuxName, cwd, 120, 36, startCommand({ cwd, claudeBin: bin, sessionId: claudeSessionId, resume }));
+      await adapter.newSession(tmuxName, cwd, 120, 36, startCommand({ cwd, claudeBin: bin, sessionId: claudeSessionId, resume, ...(injected && { settingsFile: settingsFileOf(sessionId) }) }));
       created = true;
       await makeFifo(fifoPath(o.stateDir, sessionId));
       await adapter.runPipePane(tmuxName, fifoPath(o.stateDir, sessionId));
       await adapter.setSessionOptions(tmuxName);
-      const rec: TuiRecord = { sessionId, claudeSessionId, name, cwd, createdAt: now(), state: "running", listeners: new Map(), setExited: () => {} };
-      rec.setExited = () => markExited(rec);
       records.set(sessionId, rec);
+      creating.delete(sessionId);
       commit(); // the row survives a daemon restart from here on
       await startRuntime(rec);
-      broadcast({ type: "tui.state", sessionId, state: "running" });
+      broadcast(stateFrame(rec));
       broadcast({ type: "sessions.changed" });
       startDrift();
+      startTranscriptPoll();
       return { session: row(rec) as unknown as SessionListItem };
     } catch (err) {
       // A partial create after new-session: no half-wired session is left behind (tmux killed, nothing registered).
-      const rec = records.get(sessionId);
-      if (rec) dropRuntime(rec);
+      creating.delete(sessionId);
+      const current = records.get(sessionId);
+      if (current) dropRuntime(current);
       if (created)
         try {
           await adapter.killSession(tmuxName);
         } catch {}
       records.delete(sessionId);
+      removeSettings(settingsFileOf(sessionId));
       commit();
       return { code: (err as { code?: string }).code ?? "tmux_failed", message: String((err as { message?: string }).message ?? err) };
     }
   };
 
-  /** The one exit path (pane_dead poll, a gone tmux server, a second Attach PTY death): idempotent. */
+  /** The one exit path (pane_dead poll, a gone tmux server, a second Attach PTY death, a hook's real SessionEnd): idempotent. */
   const markExited = (rec: TuiRecord, exitCode?: number) => {
     if (rec.exited) return;
     rec.exited = true;
     rec.state = "exited";
     rec.exitCode = exitCode;
-    rec.exitedAt = now();
+    if (rec.exitedAt === undefined) rec.exitedAt = now();
+    closeCard(rec, "timeout");
+    clearTimeout(rec.hookHealthTimer);
+    rec.hookHealthTimer = undefined;
+    clearTimeout(rec.transcriptTimer);
+    rec.transcriptTimer = undefined;
+    clearTimeout(rec.hookExitTimer);
+    rec.hookExitTimer = undefined;
     const runtime = rec.runtime;
     rec.runtime = undefined;
     clearInterval(rec.poll);
@@ -273,7 +653,8 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
     rec.listeners.clear();
     runtime?.close();
     commit();
-    broadcast({ type: "tui.state", sessionId: rec.sessionId, state: "exited" });
+    // A SessionEnd already announced the exit; only the poll/hookless path broadcasts it.
+    if (!rec.hookExited) broadcast(stateFrame(rec));
   };
 
   const pollExit = async (rec: TuiRecord) => {
@@ -306,7 +687,7 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
     const { scrollback, detach } = rec.runtime.attach(l.onOutput, l.backlog);
     previous?.detach?.();
     rec.listeners.set(owner, { ...l, detach });
-    broadcast({ type: "tui.state", sessionId, state: rec.state, attached: true });
+    broadcast(stateFrame(rec, true));
     return { scrollback };
   };
 
@@ -316,7 +697,7 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
     if (rec && l) {
       l.detach?.();
       rec.listeners.delete(owner);
-      if (!rec.listeners.size) broadcast({ type: "tui.state", sessionId, state: rec.state, attached: false });
+      if (!rec.listeners.size) broadcast(stateFrame(rec, false));
     }
   };
 
@@ -364,6 +745,7 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
           await adapter.killSessionQuiet(tmuxNameOf(p.sessionId));
         } catch {}
         rec && dropRuntime(rec);
+        removeSettings(settingsFileOf(p.sessionId));
         records.delete(p.sessionId);
         changed = true;
       } else if (p.kind === "live") {
@@ -417,6 +799,10 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
           state: "running",
           listeners: new Map(),
           setExited: () => {},
+          hookToken: hookToken(),
+          // An adopted pane was started without `--settings`: its hooks cannot work until it is restarted (R10).
+          live: initialHookState(),
+          hooks: "degraded",
         };
         rec.setExited = () => markExited(rec);
         records.set(p.sessionId, rec);
@@ -482,6 +868,9 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
           }
           records.set(m.sessionId, rec);
         }
+        // Without tmux nothing runs, and the registry stays as the previous daemon left it (M1): tokens are filled on
+        // the next reconcile that has tmux (hooks cannot run without a pane anyway).
+        reconciled = true;
         return;
       }
       if (closed) return;
@@ -496,7 +885,8 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
           continue;
         }
         if (cur.runtime) continue;
-        Object.assign(cur, { claudeSessionId: m.claudeSessionId, name: m.name, cwd: m.cwd, createdAt: m.createdAt, state: m.state, exited: m.state === "exited" });
+        Object.assign(cur, { claudeSessionId: m.claudeSessionId, name: m.name, cwd: m.cwd, createdAt: m.createdAt, state: m.state, exited: m.state === "exited", ...(m.hookToken !== undefined && { hookToken: m.hookToken }) });
+        if (m.state === "exited") cur.live = { live: "idle" };
         if (m.exitCode !== undefined) cur.exitCode = m.exitCode;
         if (m.exitedAt !== undefined) cur.exitedAt = m.exitedAt;
       }
@@ -514,20 +904,27 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
       // session.list already answers the empty list; a stray broadcast would make unrelated clients refresh).
       const changed = entries.length || plans.length ? await applyPlan(plans) : false;
       if (closed) return;
+      reconciled = true;
+      ensureAllTokens();
+      if (closed) return;
       if (changed) {
         commit(); // one save per apply round (the registry is the source of truth from here on)
         broadcast({ type: "sessions.changed" });
       }
       startDrift();
+      startTranscriptPoll();
       console.log(
         `tui: reconciled ${entries.length} session(s): ${plans.map((p) => p.kind).join(", ") || "none"}${live.size ? `, ${live.size} live pane(s)` : ""}`,
       );
+      // The listening event may have fired before this async reconcile finished (hooksReady deferred); the port is
+      // known now, so the settings are written here too. hooksReady re-runs it harmlessly.
+      if (o.hookBase?.()) applySettings();
     })().finally(resolveReady);
     return started;
   };
 
   /** The record of a persisted row: an exited one has no runtime, a running one is rebuilt by its plan. */
-  const restoreRecord = (m: { sessionId: string; claudeSessionId: string; name: string; cwd: string; createdAt: number; state: "running" | "exited"; exitCode?: number; exitedAt?: number }): TuiRecord => {
+  const restoreRecord = (m: { sessionId: string; claudeSessionId: string; name: string; cwd: string; createdAt: number; state: "running" | "exited"; exitCode?: number; exitedAt?: number; hookToken?: string }): TuiRecord => {
     const rec: TuiRecord = {
       sessionId: m.sessionId,
       claudeSessionId: m.claudeSessionId,
@@ -537,6 +934,9 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
       state: m.state,
       listeners: new Map(),
       setExited: () => {},
+      live: m.state === "exited" ? { live: "idle" } : initialHookState(),
+      hooks: "unknown",
+      ...(m.hookToken !== undefined && { hookToken: m.hookToken }),
       ...(m.exitCode !== undefined && { exitCode: m.exitCode }),
       ...(m.exitedAt !== undefined && { exitedAt: m.exitedAt }),
       ...(m.state === "exited" && { exited: true }),
@@ -565,7 +965,16 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
       if (!id || id === rec.claudeSessionId) continue;
       const old = rec.claudeSessionId;
       rec.claudeSessionId = id;
+      // The adopted id invalidates the old file path/stamp (a stale path would keep serving the old conversation); a
+      // title taken from it goes back to the folder until the new conversation's first prompt names it.
+      rec.transcriptPath = undefined;
+      rec.transcriptStamp = undefined;
+      const hadAdoptedTitle = rec.titleAdopted || rec.name !== defaultName(rec.cwd);
+      rec.titleAdopted = false;
+      if (hadAdoptedTitle) rec.name = defaultName(rec.cwd);
       commit();
+      broadcast({ type: "transcript.changed", sessionId: rec.sessionId });
+      if (hadAdoptedTitle) broadcast({ type: "sessions.changed" });
       console.log(`tui ${rec.sessionId}: Claude Session ID re-reconciled (${old} → ${id})`);
     }
   };
@@ -608,11 +1017,20 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
     // Before anything touches the same-named tmux session: the old runtime (FIFO reader, Attach PTY, poll) is gone, so a
     // second reader/PTY can never overlap the new session (M1 review #6). Normally the exit path already dropped it.
     dropRuntime(rec);
+    // M2: reuse the persisted token (a browser tab and the running CLI stay in sync), re-inject before the CLI starts.
+    ensureToken(rec);
+    const injected = injectSettings(rec);
     try {
       await adapter.ensureConfig();
       // A leftover tombstone (exited before a reconcile, or a failed kill) holds the name: cleaned first.
       await adapter.killSessionQuiet(tmuxName);
-      await adapter.newSession(tmuxName, rec.cwd, 120, 36, startCommand({ cwd: rec.cwd, claudeBin: bin, sessionId: target.claudeSessionId, resume: target.resumed ? target.claudeSessionId : undefined }));
+      await adapter.newSession(
+        tmuxName,
+        rec.cwd,
+        120,
+        36,
+        startCommand({ cwd: rec.cwd, claudeBin: bin, sessionId: target.claudeSessionId, resume: target.resumed ? target.claudeSessionId : undefined, ...(injected && { settingsFile: settingsFileOf(sessionId) }) }),
+      );
     } catch (err) {
       return { code: (err as { code?: string }).code ?? "tmux_failed", message: String((err as { message?: string }).message ?? err) };
     }
@@ -625,6 +1043,20 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
       rec.exited = false;
       rec.exitCode = undefined;
       rec.exitedAt = undefined;
+      // M2: a new runtime starts with a clean reducer and hook health. A fresh conversation also resets the title and
+      // drops any adopted /clear path; a resume keeps them.
+      clearTimeout(rec.cardTimer);
+      clearTimeout(rec.hookExitTimer);
+      clearTimeout(rec.hookHealthTimer);
+      rec.cardTimer = rec.hookExitTimer = rec.hookHealthTimer = undefined;
+      rec.live = initialHookState();
+      rec.hookExited = false;
+      rec.hooks = injected ? "unknown" : "degraded";
+      if (fresh) {
+        rec.name = defaultName(rec.cwd);
+        rec.titleAdopted = false;
+        rec.transcriptPath = undefined;
+      }
       commit();
       await startRuntime(rec);
     } catch (err) {
@@ -637,9 +1069,59 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
       commit();
       return { code: (err as { code?: string }).code ?? "tmux_failed", message: String((err as { message?: string }).message ?? err) };
     }
-    broadcast({ type: "tui.state", sessionId, state: "running" });
+    broadcastState(rec);
     broadcast({ type: "sessions.changed" });
+    startTranscriptPoll();
     return { session: row(rec) as unknown as SessionListItem };
+  };
+
+  // ---- M2: transcript request and hook-settings handoff ---------------------------------------------------------------
+
+  /** The read-only timeline page of one record (the panel's request/reply; the transcript file is the store, C5). */
+  const transcriptOf = async (sessionId: string, opts: { before?: string; limit?: number } = {}): Promise<TuiTranscriptResult | TuiManagerFailure> => {
+    const rec = record(sessionId);
+    if (!rec) return { code: "session_not_found", message: `no TUI session ${sessionId}` };
+    // The wire's bad_request is answered even when no reader is configured (tests and a hookless build).
+    if (opts.limit !== undefined && (!Number.isInteger(opts.limit) || opts.limit < 1 || opts.limit > TUI_TRANSCRIPT_PARTS_MAX)) return { code: "bad_request", message: `limit must be 1..${TUI_TRANSCRIPT_PARTS_MAX}` };
+    if (opts.before !== undefined && typeof opts.before !== "string") return { code: "bad_request", message: "before must be a part id" };
+    if (!reader) return { parts: [] };
+    const file = resolveTranscriptPath(rec);
+    if (!file) return { parts: [] };
+    try {
+      const result = await reader.page({ file, id: rec.claudeSessionId, cwd: rec.cwd }, opts);
+      // The title is only ever taken from this record's own conversation.
+      if (basename(file) === `${rec.claudeSessionId}.jsonl`) adoptTitle(rec, result.title);
+      return result;
+    } catch (e) {
+      if ((e as { code?: string }).code === "bad_request") return { code: "bad_request", message: (e as Error).message };
+      return { parts: [] };
+    }
+  };
+
+  /** After `listen` (and after the startup reconcile restored the records): the real port exists, so every record's
+   *  settings are (re)written with the current URL. A live pane that started on another port keeps its old URL until it
+   *  is restarted; the health timer then degrades it. Deferred until `start()` applies: the listening event can fire
+   *  while the async reconcile is still probing tmux, and sweeping then would delete every live session's settings. */
+  const applySettings = () => {
+    if (closed) return;
+    let changed = false;
+    for (const rec of records.values()) {
+      if (ensureToken(rec)) changed = true;
+      // Every record keeps its settings (a restart reuses token/path); only a running one arms the health window.
+      const injected = injectSettings(rec);
+      if (rec.state !== "running" || rec.exited) continue;
+      rec.hooks = injected ? "unknown" : "degraded";
+      if (injected) armHealth(rec);
+      else broadcastState(rec);
+    }
+    if (changed) commit();
+    sweepSettings();
+  };
+
+  const hooksReady = () => {
+    if (closed) return;
+    if (started) void started.then(applySettings, applySettings);
+    else applySettings();
   };
 
   const close = () => {
@@ -650,10 +1132,18 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
     for (const rec of records.values()) {
       clearInterval(rec.poll);
       rec.poll = undefined;
+      clearTimeout(rec.hookHealthTimer);
+      clearTimeout(rec.cardTimer);
+      clearTimeout(rec.transcriptTimer);
+      clearTimeout(rec.hookExitTimer);
+      rec.hookHealthTimer = rec.cardTimer = rec.transcriptTimer = rec.hookExitTimer = undefined;
       rec.runtime?.close();
     }
     clearInterval(drift);
     drift = undefined;
+    clearInterval(transcriptPoll);
+    transcriptPoll = undefined;
+    reader?.drop();
     // Save while `closed` is still false, then fence every async continuation out (a drift tick or reconcile in
     // flight would otherwise save the now-empty records, M1 review #5).
     commit();
@@ -677,6 +1167,9 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
     detachAll,
     terminal,
     list: () => [...records.values()].map(row),
+    hook,
+    transcript: transcriptOf,
+    hooksReady,
     sessionCwd: (sessionId) => record(sessionId)?.cwd,
     start,
     ready,

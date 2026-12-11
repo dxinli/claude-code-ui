@@ -225,6 +225,13 @@ unset PATH; exec "$SHELL" -lic 'cd <cwd> && exec <claude> --session-id <ClaudeSe
 | `PostToolUse` / `PostToolUseFailure` | Activity；工具结果摘要；失败标记 |
 | `Stop` / `SubagentStop` | Activity=idle；turn 结束 |
 | `SessionEnd` | Session 退出；清理状态 |
+| `SessionEnd` reason `clear`/`resume` | **不退出**：更新 Claude Session ID，等待随后的 `SessionStart`（source `clear`/`resume`） |
+
+M2 的补充（实现事实，不改变上述契约）：
+
+- `SubagentStop` 映射为 `idle`（DESIGN §5）：子代理常在主 turn 继续时停止，侧栏可能短暂显示 `idle`，下一个主线程事件立即回到 `running`。
+- Permission Card 的 TTL 为 5 s（与 `PermissionRequest` HTTP hook 的 `timeout` 一致）：到期以 `timeout` 关闭卡片，但 `needs_input` 保留（TUI 的对话框可能仍开着）。网页从不抢答。
+- `/clear` 的 `SessionEnd reason=clear` 是 Claude Session ID 切换信号，不是 pane 退出；`SessionStart source=clear` 立即接管新 id/transcript，标题先回到目录名，新对话的第一条 prompt 再覆盖。
 
 ### 10.3 降级
 

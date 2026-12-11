@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionListItem } from "@claude-ui/protocol";
 import { clearDrafts } from "@web/drafts.ts";
-import { renderApp, replies, resetFakeDaemon, sent, settle } from "./app-test-utils.svelte.ts";
+import { renderApp, replies, resetFakeDaemon, sent, settle, tuiState } from "./app-test-utils.svelte.ts";
 
 vi.mock("@web/client.ts", async (orig) => ({ ...(await orig<typeof import("@web/client.ts")>()), connect: (await import("./app-fake-daemon.ts")).fakeConnect }));
 
@@ -48,5 +48,37 @@ describe("Remove project", () => {
     document.querySelector<HTMLElement>('[data-testid="remove-project-confirm"]')!.click();
     await settle();
     expect(removeSent()).toEqual([{ type: "project.remove", cwd: "/p/demo" }]);
+  });
+});
+
+describe("a TUI row's state comes from its hook channel", () => {
+  it("seeds needs_input/idle from the list before the first tui.state frame", async () => {
+    page.unmount();
+    resetFakeDaemon();
+    const tui = { ...item(ID, "Demo"), mode: "tui", live: true, terminalId: `tui:${ID}`, state: "idle", tuiState: "needs_input" } as unknown as SessionListItem;
+    Object.assign(replies, { "session.list": { sessions: [tui], projects: ["/p/demo"] } });
+    page = renderApp();
+    await settle();
+    expect(page.el.querySelector<HTMLElement>('[data-testid="session-item"]')?.dataset.state).toBe("needs_input");
+  });
+
+  it("overlays running/needs_input/idle from tui.state, maps exited to closed, and never turns attached into a state", async () => {
+    page.unmount();
+    resetFakeDaemon();
+    const tui = { ...item(ID, "Demo"), mode: "tui", live: true, terminalId: `tui:${ID}`, tuiState: "running" } as unknown as SessionListItem;
+    Object.assign(replies, { "session.list": { sessions: [tui], projects: ["/p/demo"] } });
+    page = renderApp();
+    await settle();
+    const row = () => page.el.querySelector<HTMLElement>('[data-testid="session-item"]');
+    expect(row()?.dataset.state).toBe("running");
+    tuiState({ type: "tui.state", sessionId: ID, state: "needs_input", hooks: "ok" });
+    await settle();
+    expect(row()?.dataset.state).toBe("needs_input");
+    tuiState({ type: "tui.state", sessionId: ID, state: "idle", attached: true });
+    await settle();
+    expect(row()?.dataset.state).toBe("idle"); // attached is an overlay badge, never the base state
+    tuiState({ type: "tui.state", sessionId: ID, state: "exited" });
+    await settle();
+    expect(row()?.dataset.state).toBe("closed"); // the row's exited state
   });
 });
