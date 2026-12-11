@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { quote } from "../../src/tui-session/quote.ts";
-import { createTmuxAdapter, startCommand, TMUX_CONF, TMUX_SESSION_OPTS, type TmuxError, type TmuxRunner } from "../../src/tui-session/tmux.ts";
+import { createTmuxAdapter, startCommand, tmuxMissingMessage, TMUX_CONF, TMUX_SESSION_OPTS, type TmuxError, type TmuxRunner } from "../../src/tui-session/tmux.ts";
 
 
 
@@ -87,6 +87,11 @@ describe("tmux adapter error mapping (DESIGN section 4.2)", () => {
     const a = setup(r.run);
     expect(await a.missing()).toBe(true);
     expect(r.calls).toEqual([["tmux", "-V"]]);
+    // A6: the user is told how to install it (the per-package-manager command), never left with a silent failure.
+    expect(tmuxMissingMessage()).toContain("sudo apt install tmux");
+    expect(tmuxMissingMessage()).toContain("sudo dnf install tmux");
+    expect(tmuxMissingMessage()).toContain("sudo pacman -S tmux");
+    expect(tmuxMissingMessage()).toContain("brew install tmux");
   });
 
   it("a taken socket maps to port_in_use, a dead server to session_not_found", async () => {

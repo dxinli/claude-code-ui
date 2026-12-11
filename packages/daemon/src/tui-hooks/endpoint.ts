@@ -3,6 +3,7 @@
 // 512 KiB body cap. The accepted request is answered in microseconds (the manager's `hook` is in-memory only): the CLI
 // waits on this path, so nothing here touches fs/tmux. A rejected or unknown hook only degrades the sidebars.
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { formatTuiLog } from "../tui-log.ts";
 
 /** The largest accepted hook payload; a bigger one is `413` (the TUI is unaffected, one activity line is lost). */
 export const MAX_HOOK_BODY_BYTES = 512 * 1024;
@@ -41,7 +42,7 @@ export function createHookEndpoint({ hook, sameMachine, log, now = Date.now }: H
     if (reason !== lastReason || at - lastRejectAt >= 60_000) {
       lastReason = reason;
       lastRejectAt = at;
-      log?.(`tui hook rejected (${reason})`);
+      log?.(formatTuiLog("hook.rejected", { reason }));
     }
     res.writeHead(status, { connection: "close", ...headers });
     res.end();

@@ -90,14 +90,36 @@ export function splitFrames(buf: Buffer, maxRaw: number): Buffer[] {
 
 /** The Live Output ring (DESIGN section 8): bounded at `cap` bytes (default 1 MiB), replayed on every attach. */
 export class TuiRingBuffer {
-  private buf: Buffer = Buffer.alloc(0);
+  // Chunks, not one growing Buffer: at the cap the old append copied 1 MiB on every FIFO poll (200/s) just to drop a
+  // few hundred bytes. Appends are O(1) plus the copy of the new chunk; `snapshot` concatenates once, on attach.
+  private parts: Buffer[] = [];
+  private size = 0;
   constructor(readonly cap = 1024 * 1024) {}
-  /** Appends `chunk`, trimming the overflow at a safe boundary. */
+  /** Appends `chunk`, trimming the overflow at a safe boundary. The bytes are copied: the FIFO reader reuses its buffer. */
   append(chunk: Buffer) {
-    this.buf = this.buf.length ? safeTrimStart(Buffer.concat([this.buf, chunk]), this.cap) : safeTrimStart(chunk, this.cap);
+    if (!chunk.length) return;
+    this.parts.push(Buffer.from(chunk));
+    this.size += chunk.length;
+    while (this.size > this.cap && this.parts.length) {
+      const head = this.parts[0]!;
+      const over = this.size - this.cap;
+      if (head.length <= over) {
+        this.parts.shift();
+        this.size -= head.length;
+      } else {
+        // Keep the newest bytes of the head, cut where no escape sequence or code point is split; a safe cut may drop a
+        // little more than `over`, which is fine (the ring is a cap, not an exact window).
+        const kept = safeTrimStart(head, head.length - over);
+        this.size -= head.length - kept.length;
+        if (kept.length) this.parts[0] = kept;
+        else this.parts.shift();
+      }
+    }
   }
-  /** The buffered bytes (empty when nothing was captured yet). */
+  /** The buffered bytes (empty when nothing was captured yet); the concatenation happens here, not on every append. */
   snapshot(): Buffer {
-    return this.buf;
+    if (this.parts.length === 0) return Buffer.alloc(0);
+    if (this.parts.length === 1) return this.parts[0]!;
+    return Buffer.concat(this.parts, this.size);
   }
 }

@@ -23,7 +23,8 @@
 | 3 | [DESIGN.md](DESIGN.md) | 如何实现 |
 | 4 | [ACCEPTANCE.md](ACCEPTANCE.md) | 手工/自动验收 |
 | 5 | [GLOSSARY.md](GLOSSARY.md) | 术语 |
-| 6 | [adr/](adr/) | 关键取舍 |
+| 6 | [OPS.md](OPS.md) | 部署、systemd、升级、日志、故障排查 |
+| 7 | [adr/](adr/) | 关键取舍 |
 
 ## 文档规则
 

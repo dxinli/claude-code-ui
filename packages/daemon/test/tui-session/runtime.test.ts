@@ -212,6 +212,32 @@ describe("the Attach PTY of a TUI Session (fake PTY, fake FIFO)", () => {
     expect(spawns).toBe(1);
   });
 
+  it("a lost FIFO reconnects once; a second loss exits (A6)", async () => {
+    let repairs = 0;
+    const { rt, source, states } = setup({ repairFifo: async () => void repairs++ });
+    expect(repairs).toBe(0);
+    source.end!("eof");
+    await new Promise((r) => setTimeout(r, 0)); // the repair is async
+    expect(repairs).toBe(1);
+    // The reader was re-opened: a live chunk after the reconnect still reaches an attached listener.
+    const seen: string[] = [];
+    rt.attach((d) => seen.push(d));
+    source.feed!(Buffer.from("after reconnect\n"));
+    expect(seen).toEqual([Buffer.from("after reconnect\n").toString("base64")]);
+    // The second loss is final: no second repair, the session is exited.
+    source.end!("eof");
+    await new Promise((r) => setTimeout(r, 0));
+    expect(repairs).toBe(1);
+    expect(states).toContain("exited");
+  });
+
+  it("a failed FIFO repair exits instead of streaming blind", async () => {
+    const { source, states } = setup({ repairFifo: async () => Promise.reject(new Error("tmux gone")) });
+    source.end!("eof");
+    await new Promise((r) => setTimeout(r, 0));
+    expect(states).toContain("exited");
+  });
+
   it("the capture backfill lands in the ring before the first attach's snapshot", () => {
     const ring = new TuiRingBuffer(1024);
     const { rt } = setup({ ring });

@@ -10,7 +10,7 @@ import type { ServerMessage, SessionListItem, TuiTranscriptResult } from "@claud
 import { TUI_TRANSCRIPT_PARTS_MAX, tuiTerminalId } from "@claude-ui/protocol";
 import { createTuiRuntime, type TuiRuntime } from "./runtime.ts";
 import type { IPty } from "node-pty";
-import { createTmuxAdapter, startCommand, type TmuxAdapter, type TmuxAdapterOptions } from "./tmux.ts";
+import { createTmuxAdapter, startCommand, tmuxMissingMessage, type TmuxAdapter, type TmuxAdapterOptions } from "./tmux.ts";
 import { ensureFifo, fifoPath, makeFifo, type FifoSource } from "./fifo.ts";
 import { TUI_RING_BUFFER_BYTES, TuiRingBuffer } from "./ring-buffer.ts";
 import { createRegistry, metaOf } from "./registry.ts";
@@ -21,6 +21,7 @@ import { parseHook } from "../tui-hooks/events.ts";
 import { expireCard, initialHookState, reduce, type HookLiveState } from "../tui-hooks/state.ts";
 import { createTimelineReader, type TimelineRef } from "../tui-hooks/timeline.ts";
 import { HOOK_SCRIPT_NAME, hookToken, hookUrl, removeSettings, settingsJson, writeHookScript, writeSettings } from "../tui-hooks/settings.ts";
+import { tuiLog, tuiWarn } from "../tui-log.ts";
 
 /** One manager failure as the wire sees it (dispatch answers it via r.fail). */
 export type TuiManagerFailure = { code: string; message: string };
@@ -417,6 +418,7 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
       } catch {}
     }
     r.live = next;
+    if (next.live !== prev.live) tuiLog("state", { session: r.sessionId, state: next.live, previous: prev.live });
 
     if (effect.titleReset !== undefined && !r.userTitle) {
       r.name = effect.titleReset;
@@ -512,6 +514,13 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
     }
   };
 
+  /** Removes a session's FIFO once nothing can write to it again (prune/tombstone/gone); restart recreates it. */
+  const sweepFifo = (sessionId: string) => {
+    try {
+      rmSync(fifoPath(o.stateDir, sessionId), { force: true });
+    } catch {}
+  };
+
   /** The runtime of one running session (create, reconcile #1, restart): FIFO reader, ring, one Attach PTY, listeners. */
   const wireRuntime = (rec: TuiRecord, holder: { rec: TuiRecord }) => {
     const fifo = fifoPath(o.stateDir, rec.sessionId);
@@ -524,6 +533,11 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
       fifoPath: fifo,
       ring: new TuiRingBuffer(o.ringBytes ?? TUI_RING_BUFFER_BYTES),
       hasSession: (n) => adapter.hasSession(n),
+      // A6: the runtime reconnects a lost FIFO once; the manager re-establishes the pipe-pane writer that closed with it.
+      repairFifo: async () => {
+        await ensureFifo(fifo);
+        await adapter.runPipePane(tmuxNameOf(rec.sessionId), fifo);
+      },
       // A second Attach PTY death, tmux still alive: exited, and the pane poll stops (it is done).
       onState: (state) => {
         if (state === "exited") holder.rec.setExited();
@@ -577,7 +591,7 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
     if (o.allowed && !o.allowed(cwd)) return { code: "cwd_not_allowed", message: `not inside the allowlisted roots: ${cwd}` };
     const bin = o.claudeBin?.();
     if (!bin || !existsSync(bin)) return { code: "claude_missing", message: `the Claude CLI at ${bin ?? "(unset)"} is missing` };
-    if (await adapter.missing()) return { code: "tmux_missing", message: "tmux is not installed; install it to run TUI sessions" };
+    if (await adapter.missing()) return { code: "tmux_missing", message: tmuxMissingMessage() };
     if (resume === "last") return { code: "bad_request", message: 'resume: "last" needs a per-project choice; M3 restores it' };
     try {
       statSync(cwd).isDirectory();
@@ -624,6 +638,7 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
       broadcast({ type: "sessions.changed" });
       startDrift();
       startTranscriptPoll();
+      tuiLog("session.created", { session: sessionId, state: "running" });
       return { session: row(rec) as unknown as SessionListItem };
     } catch (err) {
       // A partial create after new-session: no half-wired session is left behind (tmux killed, nothing registered).
@@ -648,6 +663,7 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
     rec.state = "exited";
     rec.exitCode = exitCode;
     if (rec.exitedAt === undefined) rec.exitedAt = now();
+    tuiLog("state", { session: rec.sessionId, state: "exited", code: rec.exitCode ?? "unknown" });
     closeCard(rec, "timeout");
     clearTimeout(rec.hookHealthTimer);
     rec.hookHealthTimer = undefined;
@@ -680,6 +696,7 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
           if (rec.deadNoCode <= 2) return;
         } else rec.deadNoCode = 0;
         console.log(`tui ${rec.sessionId}: pane dead (exit ${code ?? "unknown"}); recording the exit`);
+        tuiLog("pty.exit", { session: rec.sessionId, code: code ?? "unknown" });
         markExited(rec, code);
       } else rec.deadNoCode = 0;
     } catch {
@@ -698,6 +715,7 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
     previous?.detach?.();
     rec.listeners.set(owner, { ...l, detach });
     broadcast(stateFrame(rec, true));
+    tuiLog("attach", { session: sessionId, state: stateOf(rec), listeners: rec.listeners.size });
     return { scrollback };
   };
 
@@ -707,6 +725,7 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
     if (rec && l) {
       l.detach?.();
       rec.listeners.delete(owner);
+      tuiLog("detach", { session: sessionId, state: stateOf(rec), listeners: rec.listeners.size });
       if (!rec.listeners.size) broadcast(stateFrame(rec, false));
     }
   };
@@ -756,6 +775,7 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
         } catch {}
         rec && dropRuntime(rec);
         removeSettings(settingsFileOf(p.sessionId));
+        sweepFifo(p.sessionId);
         records.delete(p.sessionId);
         changed = true;
       } else if (p.kind === "live") {
@@ -767,6 +787,7 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
           changed = true;
         } catch (e) {
           console.warn(`tui ${rec.sessionId}: reconnect failed, marking it exited:`, e);
+          tuiWarn("reconnect.failed", { session: rec.sessionId });
           rec.runtime = undefined;
           rec.exited = false;
           markExited(rec);
@@ -782,7 +803,9 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
         }
         try {
           await adapter.killSessionQuiet(tmuxNameOf(p.sessionId));
+          sweepFifo(p.sessionId);
           console.log(`tui ${p.sessionId}: dead pane tombstone recorded (exit ${p.exitCode ?? "unknown"}) and cleaned`);
+          tuiLog("tombstone.cleaned", { session: p.sessionId, code: p.exitCode ?? "unknown" });
         } catch (e) {
           console.warn(`tui ${p.sessionId}: a dead tombstone stays (kill-session failed):`, e);
         }
@@ -794,6 +817,7 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
           exitRecord(rec, p.exitCode);
           dropRuntime(rec);
         }
+        sweepFifo(p.sessionId);
         changed = true;
       } else if (p.kind === "adopt") {
         // Row 5: a live ccui_* with no row: the name's id when it is ccui_<uuid> (a lost registry keeps the ids).
@@ -817,6 +841,7 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
         rec.setExited = () => markExited(rec);
         records.set(p.sessionId, rec);
         console.log(`tui ${p.sessionId}: adopted the tmux session ${tmuxNameOf(p.sessionId)} (no registry row)`);
+        tuiLog("session.adopted", { session: p.sessionId, state: "running" });
         try {
           await rebuildLive(rec);
         } catch (e) {
@@ -841,6 +866,7 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
   /** Row 1 / row 5: a live pane reconnects: unpipe, re-pipe once (risk 4: the old daemon's `cat` survives), backfill, runtime. */
   const rebuildLive = async (rec: TuiRecord) => {
     const tmuxName = tmuxNameOf(rec.sessionId);
+    tuiLog("reconnect", { session: rec.sessionId, state: "running" });
     rec.state = "running";
     rec.exited = false;
     rec.exitCode = undefined;
@@ -1059,7 +1085,7 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
     if (!cwdOk(rec.cwd)) return { code: "cwd_not_allowed", message: `not a directory inside the allowlisted roots: ${rec.cwd}` };
     const bin = o.claudeBin?.();
     if (!bin || !existsSync(bin)) return { code: "claude_missing", message: `the Claude CLI at ${bin ?? "(unset)"} is missing` };
-    if (await adapter.missing()) return goneNow(sessionId) ? deletedUnder() : { code: "tmux_missing", message: "tmux is not installed; install it to run TUI sessions" };
+    if (await adapter.missing()) return goneNow(sessionId) ? deletedUnder() : { code: "tmux_missing", message: tmuxMissingMessage() };
     if (goneNow(sessionId)) return deletedUnder();
     // The resume target is transcript reality (Q5): the newest transcript within the floor wins (a `/clear` typed just
     // before the exit), else the stored id only when its file exists, else a fresh conversation.

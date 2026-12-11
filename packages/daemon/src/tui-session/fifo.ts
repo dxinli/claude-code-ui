@@ -45,7 +45,7 @@ const READ_BYTES = 64 * 1024;
 
 /** One session's FIFO source: `start` reads until EAGAIN, `stop` releases the fd and the poller. */
 export type FifoSource = {
-  /** Reads the FIFO; chunks go to `onChunk`, the writer's close (EOF) or a failure to `onEnd`. */
+  /** Reads the FIFO; chunks go to `onChunk` (the buffer is reused by the next poll: copy it to keep it), the writer's close (EOF) or a failure to `onEnd`. */
   start(onChunk: (chunk: Buffer) => void, onEnd: (why: string) => void): void;
   stop(): void;
 };
@@ -64,10 +64,12 @@ export function createFifoSource(o: FifoSourceOptions): FifoSource {
   let fd: number | undefined;
   /** A byte was read: from then on a 0 read is the writer's close, before that it is the poll's no-data answer. */
   let chunkSeen = false;
+  // One buffer per source, reused by every poll: a fresh 64 KiB allocation every 5 ms is 12.8 MB/s of garbage and
+  // lifts the daemon's RSS high-water mark under a 30 fps TUI (Q2). Consumers copy (`onChunk` -> RingBuffer/staging).
+  const buf = Buffer.alloc(READ_BYTES);
 
   /** One poll: read until the writer's buffer drains (EAGAIN), then reschedule. 0 is writer-close; any other failure ends. */
   const poll = (onChunk: (chunk: Buffer) => void, onEnd: (why: string) => void) => {
-    const buf = Buffer.alloc(READ_BYTES);
     for (;;) {
       let n: number;
       try {

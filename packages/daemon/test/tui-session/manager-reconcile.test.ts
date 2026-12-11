@@ -1,5 +1,5 @@
 // @module-tag user-visible
-import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ServerMessage } from "@claude-ui/protocol";
@@ -127,9 +127,13 @@ describe("start() reconcile", () => {
   it("a dead pane tombstone: its exit code is recorded and it is cleaned (killed)", async () => {
     const t = tmux({ sessions: [tmuxNameOf(ID)], panes: { [tmuxNameOf(ID)]: `1 3 ${ROOT} claude` } });
     const s = setup({ run: t.run });
+    // The previous run's FIFO: nothing may keep writing to it after the tombstone is cleaned.
+    mkdirSync(join(s.dir, "tui"), { recursive: true });
+    writeFileSync(join(s.dir, "tui", `${ID}.fifo`), "stale");
     s.seed([meta()]);
     await s.manager.start();
     expect(t.calls.some((c) => c.includes("kill-session") && c.includes(tmuxNameOf(ID)))).toBe(true);
+    expect(existsSync(join(s.dir, "tui", `${ID}.fifo`))).toBe(false);
     expect(s.rows()).toEqual([meta({ state: "exited", exitCode: 3, exitedAt: 100 * SEVEN_DAYS })]);
     expect(s.manager.list()[0]!.state).toBe("idle"); // exited maps to the idle row state
     expect(s.manager.attach(ID, {}, { onOutput: () => {} })).toMatchObject({ code: "session_not_found" }); // no runtime
