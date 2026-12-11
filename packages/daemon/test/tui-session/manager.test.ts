@@ -287,3 +287,34 @@ describe("SHOULD-FIX regressions (manager)", () => {
     expect(mgr.list()).toEqual([]);
   });
 });
+
+describe("M1 review regressions", () => {
+  it("a signal-killed pane (no exit status ever) still exits, with an unknown code", async () => {
+    // tmux 3.4 reports "80 24 1" for a signal-killed pane; waiting forever for a code would leave the row running.
+    const run: TmuxRunner = async (argv) => {
+      if (argv[1] === "-V") return { status: 0, stdout: "tmux 3.4\n", stderr: "" };
+      if (argv.includes("display-message")) return { status: 0, stdout: "80 24 1\n", stderr: "" };
+      return { status: 0, stdout: "", stderr: "" };
+    };
+    const { mgr, dir, broadcasts } = setup({ run });
+    const created = await mgr.create({ cwd: REAL, name: "demo" });
+    const id = (created as { session: { id: string } }).session.id;
+    await vi.waitFor(() => expect(mgr.list()[0]!.state).toBe("idle"), { timeout: 4_000 });
+    const [row] = JSON.parse(readFileSync(join(dir, "tui-sessions.json"), "utf8")).sessions;
+    expect(row).toMatchObject({ sessionId: id, state: "exited" });
+    expect(row.exitCode).toBeUndefined();
+    expect(broadcasts.filter((m) => m.type === "tui.state" && (m as { state: string }).state === "exited")).toHaveLength(1);
+  });
+
+  it("the list row carries the TUI base state for a page load (running, then exited)", async () => {
+    const run: TmuxRunner = async (argv) => {
+      if (argv[1] === "-V") return { status: 0, stdout: "tmux 3.4\n", stderr: "" };
+      if (argv.includes("display-message")) return { status: 0, stdout: "1 0\n", stderr: "" };
+      return { status: 0, stdout: "", stderr: "" };
+    };
+    const { mgr } = setup({ run });
+    const created = await mgr.create({ cwd: REAL, name: "demo" });
+    expect((created as { session: { tuiState?: string } }).session).toMatchObject({ tuiState: "running" });
+    await vi.waitFor(() => expect(mgr.list()[0]!.tuiState).toBe("exited"), { timeout: 4_000 });
+  });
+});

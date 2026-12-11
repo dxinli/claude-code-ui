@@ -174,3 +174,29 @@ describe("restart()", () => {
     expect(s.rows()[0]!.state).toBe("exited");
   });
 });
+
+describe("restart never resumes another live CLI's conversation", () => {
+  it("an SDK-held newer transcript in the folder is skipped; the stored TUI conversation resumes", async () => {
+    const t = tmux();
+    const s = setup({
+      run: t.run,
+      transcript: {
+        newestFor: async () => B,
+        newestHeldFor: async () => B,
+        heldBy: async () => false,
+        // An SDK session started elsewhere holds B: it is not this pane's conversation.
+        heldByAny: async (_cwd: string, id: string) => id === B,
+      },
+    });
+    s.seed([meta()]);
+    await s.manager.start();
+    s.transcript(A, 2_000);
+    s.transcript(B); // newer, but another CLI holds it
+    await s.manager.restart(ID);
+    const cmd = t.calls.find((c) => c.includes("new-session"))!;
+    expect(cmd[cmd.length - 1]).toContain("--resume");
+    expect(cmd[cmd.length - 1]).toContain(A);
+    expect(cmd[cmd.length - 1]).not.toContain(B);
+    expect(s.rows()[0]!.claudeSessionId).toBe(A);
+  });
+});

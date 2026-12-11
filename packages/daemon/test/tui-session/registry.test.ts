@@ -42,10 +42,10 @@ describe("parseRegistry (version, normalise, drop-invalid)", () => {
     });
   });
 
-  it("a version other than 1 ignores every row (a newer or unknown daemon wrote it)", () => {
+  it("a version other than 1 ignores every row; a missing version is M1's own shape and keeps them (M1 review #9)", () => {
     expect(parseRegistry({ version: 2, sessions: [meta()] })).toEqual({ version: 1, sessions: [] });
     expect(parseRegistry({ version: 0, sessions: [meta()] })).toEqual({ version: 1, sessions: [] });
-    expect(parseRegistry({ sessions: [meta()] })).toEqual({ version: 1, sessions: [] }); // no version: not ours
+    expect(parseRegistry({ sessions: [meta()] })).toEqual({ version: 1, sessions: [meta()] });
   });
 });
 
@@ -80,6 +80,15 @@ describe("the registry file", () => {
     const kept = readdirSync(d).filter((n) => n.startsWith("tui-sessions.json.corrupt-"));
     expect(kept).toHaveLength(1);
     expect(readFileSync(join(d, kept[0]!), "utf8")).toBe("{ this is not json");
+  });
+
+  it("a file without a version is read as M1's own (rows kept, not renamed aside)", () => {
+    const d = dir();
+    const file = join(d, "tui-sessions.json");
+    writeFileSync(file, JSON.stringify({ sessions: [meta()] }), { mode: 0o600 });
+    const reg = createRegistry({ file });
+    expect(reg.get().sessions).toEqual([meta()]);
+    expect(readdirSync(d)).toEqual(["tui-sessions.json"]);
   });
 
   it("a newer daemon's file is renamed aside and never overwritten", () => {

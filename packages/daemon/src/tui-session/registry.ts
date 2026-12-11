@@ -65,7 +65,9 @@ export function parseRegistry(raw: unknown, corrupt?: boolean): TuiRegistryData 
   if (corrupt) return { version: REGISTRY_VERSION, sessions: [] };
   if (!raw || typeof raw !== "object") return { version: REGISTRY_VERSION, sessions: [] };
   const r = raw as { version?: unknown; sessions?: unknown };
-  if (r.version !== REGISTRY_VERSION) return { version: REGISTRY_VERSION, sessions: [] };
+  // A file without `version` is the M1 shape (the plan: missing = 1); any other version is another daemon's.
+  const version = r.version === undefined ? REGISTRY_VERSION : r.version;
+  if (version !== REGISTRY_VERSION) return { version: REGISTRY_VERSION, sessions: [] };
   if (!Array.isArray(r.sessions)) return { version: REGISTRY_VERSION, sessions: [] };
   return { version: REGISTRY_VERSION, sessions: r.sessions.flatMap((s) => normalise(s) ?? []) };
 }
@@ -93,7 +95,8 @@ export function createRegistry({ file, now = Date.now }: { file?: string | undef
     try {
       const raw: unknown = JSON.parse(readFileSync(file, "utf8"));
       const v = (raw as { version?: unknown } | null)?.version;
-      if (v !== REGISTRY_VERSION) keepAside(file, `v${String(v).replace(/[^0-9]/g, "") || "unknown"}.bak`);
+      // Missing version is M1's own format (the plan: treat as 1): not renamed.
+      if (v !== undefined && v !== REGISTRY_VERSION) keepAside(file, `v${String(v).replace(/[^0-9]/g, "") || "unknown"}.bak`);
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code === "ENOENT") return;
       // Only invalid JSON is kept aside (createJsonFile's parse then starts empty); an unreadable file (EACCES) is not moved.

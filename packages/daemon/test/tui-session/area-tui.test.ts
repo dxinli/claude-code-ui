@@ -1,5 +1,5 @@
 // @module-tag user-visible
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ServerMessage } from "@claude-ui/protocol";
@@ -23,7 +23,7 @@ const recording = (stdout = "") => {
   return { calls, run };
 };
 
-const setup = (run: TmuxRunner) => {
+const setup = (run: TmuxRunner, isRemoving: (cwd: string) => boolean = () => false) => {
   const dir = mkdtempSync(join(tmpdir(), "tui-area-mgr-"));
   const tui: TuiManager = createTuiManager({
     socket: join(dir, "tmux.sock"),
@@ -39,7 +39,7 @@ const setup = (run: TmuxRunner) => {
   const sent: ServerMessage[] = [];
   const conn = { ws: { bufferedAmount: 0 } as never, send: (m: ServerMessage) => sent.push(m), sameHost: true, sameBrowser: true, fromHub: false, nonceFor: () => "" };
   const projects: string[] = [];
-  const area = createTuiArea({ allowed: (p) => (p === REAL ? REAL : undefined), isRemoving: () => false, tui, addProject: (cwd) => projects.push(cwd) }, conn);
+  const area = createTuiArea({ allowed: (p) => (p === REAL ? REAL : undefined), isRemoving, tui, addProject: (cwd) => projects.push(cwd) }, conn);
   const call = async (type: "tui.create" | "tui.attach" | "tui.detach" | "tui.restart", msg: Record<string, unknown>) => {
     sent.length = 0;
     const r: Respond = {
@@ -119,5 +119,19 @@ describe("tui.attach through the area", () => {
     // The session keeps running in tmux: attaching from another connection still replays.
     const attached = tui.attach(sessionId, {}, { onOutput: () => {} });
     expect(attached).toEqual({ scrollback: "" });
+  });
+});
+
+describe("tui.restart gates a worktree being removed (M1 review #10)", () => {
+  it("answers worktree_removing before asking the manager", async () => {
+    const ID = "11111111-2222-3333-4444-555555555555";
+    const { tui, call, dir } = setup(recording().run, (cwd) => cwd === REAL);
+    writeFileSync(
+      join(dir, "tui-sessions.json"),
+      JSON.stringify({ version: 1, sessions: [{ sessionId: ID, claudeSessionId: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", name: "demo", cwd: REAL, createdAt: 1, state: "exited", exitedAt: Date.now() }] }),
+      { mode: 0o600 },
+    );
+    await tui.start();
+    expect(await call("tui.restart", { sessionId: ID })).toMatchObject([{ type: "error", code: "worktree_removing" }]);
   });
 });

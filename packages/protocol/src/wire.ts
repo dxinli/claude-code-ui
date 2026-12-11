@@ -126,8 +126,10 @@ export type SessionInfo = {
  * `transcript`: false until the first prompt; such a session cannot be renamed or archived (the SDK has no file to write to).
  * `coordinator`: started as coordinator; `coordinatorId` + `workerName`: a worker's link (sessions.json, survives restarts).
  * `live`: false when the session has no CLI process in this daemon (never prompted, `worker_close`, idle close, CLI ended, not loaded); absent while one runs (and from older daemons).
+ * `tuiState`: a `mode: "tui"` row's base state (`running`/`exited`); the client seeds its header from it after a page
+ * load or a daemon restart, since reconcile sends no per-record `tui.state` frame. Absent on SDK rows and old daemons.
  */
-export type SessionListItem = SessionInfo & { title: string; lastActivity: number; archived: boolean; transcript: boolean; coordinator?: true; coordinatorId?: string; workerName?: string; live?: false };
+export type SessionListItem = SessionInfo & { title: string; lastActivity: number; archived: boolean; transcript: boolean; coordinator?: true; coordinatorId?: string; workerName?: string; live?: false; tuiState?: "running" | "exited" };
 export type FsEntry = { name: string; path: string; isDir: boolean };
 
 /**
