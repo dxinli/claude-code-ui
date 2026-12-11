@@ -27,6 +27,11 @@ describe("idleTargets", () => {
     const list = [s("act"), s("run", { state: "running" }), s("need", { state: "needs_input" }), s("arc", { archived: true }), s("none", { transcript: false }), s("ok")];
     expect(idleTargets(list, new Map(), { ...o, activeId: "act" })).toEqual(["ok"]);
   });
+  it("never archives a TUI row: a TUI Session is not an SDK session with an idle close (R15)", () => {
+    const tui = s("tui", { mode: "tui", state: "closed", lastActivity: NOW - 40 * DAY, transcript: false });
+    const sdk = s("sdk");
+    expect(idleTargets([tui, sdk], new Map(), o)).toEqual(["sdk"]);
+  });
   it("takes a coordinator with all its workers, or none of them", () => {
     const c1 = s("c1");
     const c2 = s("c2");

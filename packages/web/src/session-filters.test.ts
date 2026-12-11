@@ -26,7 +26,7 @@ describe("activeFilterToken", () => {
 
 describe("filterNames", () => {
   it("lists every filter for a bare @, prefix matches before substring matches", () => {
-    expect(filterNames("")).toEqual(["project", "side", "branch", "engine", "status"]);
+    expect(filterNames("")).toEqual(["project", "side", "branch", "engine", "status", "mode"]);
     expect(filterNames("s")).toEqual(["side", "status"]);
     expect(filterNames("ch")).toEqual(["branch"]);
     expect(filterNames("n")).toEqual(["branch", "engine"]);
@@ -58,6 +58,7 @@ describe("filterValues", () => {
   it("engine and status: fixed lists with display labels and ids as values", () => {
     expect(filterValues("engine", "", ctx, [])).toEqual([{ value: "claude", label: "Claude" }, { value: "opencode", label: "OpenCode" }]);
     expect(filterValues("status", "att", ctx, [])).toEqual([{ value: "attention", label: "needs attention" }]);
+    expect(filterValues("mode", "", ctx, [])).toEqual([{ value: "tui", label: "TUI" }, { value: "sdk", label: "SDK" }]);
   });
   it("hides a value already tagged", () => {
     expect(labels("engine", "", [{ key: "engine", value: "claude" }])).toEqual(["OpenCode"]);
@@ -87,5 +88,6 @@ describe("tags as text", () => {
     expect(tagLabel({ key: "project", value: "shop" })).toBe("project: shop");
     expect(tagLabel({ key: "engine", value: "opencode" })).toBe("engine: OpenCode");
     expect(tagLabel({ key: "status", value: "attention" })).toBe("status: needs attention");
+    expect(tagLabel({ key: "mode", value: "tui" })).toBe("mode: TUI");
   });
 });
