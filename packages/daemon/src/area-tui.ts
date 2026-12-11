@@ -58,6 +58,14 @@ export function createTuiArea(ctx: TuiAreaContext, conn: Connection): Area<TuiTy
     "tui.create": create,
     "tui.attach": attach,
     "tui.restart": restart,
+    "tui.transcript": async (msg, r) => {
+      const result = await tui.transcript(msg.sessionId, {
+        ...(msg.before !== undefined && { before: msg.before }),
+        ...(msg.limit !== undefined && { limit: msg.limit }),
+      });
+      if ("code" in result) return r.fail(result.code, result.message);
+      return r.reply(result);
+    },
     "tui.detach": async (msg, r) => {
       tui.detach(msg.sessionId, conn.ws);
       return r.reply({});

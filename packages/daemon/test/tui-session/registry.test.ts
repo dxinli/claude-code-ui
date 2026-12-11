@@ -47,6 +47,14 @@ describe("parseRegistry (version, normalise, drop-invalid)", () => {
     expect(parseRegistry({ version: 0, sessions: [meta()] })).toEqual({ version: 1, sessions: [] });
     expect(parseRegistry({ sessions: [meta()] })).toEqual({ version: 1, sessions: [meta()] });
   });
+
+  it("keeps a valid M2 hookToken and drops an invalid one while keeping the row (version stays 1)", () => {
+    const token = "a".repeat(64);
+    expect(parseRegistry({ version: 1, sessions: [meta({ hookToken: token })] })).toEqual({ version: 1, sessions: [meta({ hookToken: token })] });
+    for (const bad of ["A".repeat(64), "a".repeat(63), "g".repeat(64), 42, null]) {
+      expect(parseRegistry({ version: 1, sessions: [{ ...meta(), hookToken: bad }] })).toEqual({ version: 1, sessions: [meta()] });
+    }
+  });
 });
 
 describe("the registry file", () => {
@@ -138,5 +146,11 @@ describe("metaOf", () => {
     expect(metaOf(record)).toEqual(meta({ state: "exited", exitCode: 2, exitedAt: 9_000 }));
     const running = { ...record, state: "running" as const, exitCode: undefined, exitedAt: undefined };
     expect(metaOf(running)).toEqual(meta());
+  });
+
+  it("round-trips the hookToken and refuses an invalid one", () => {
+    const token = "b".repeat(64);
+    expect(metaOf({ ...meta(), hookToken: token })).toEqual(meta({ hookToken: token }));
+    expect(metaOf({ ...meta(), hookToken: "nope" })).toEqual(meta());
   });
 });

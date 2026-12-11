@@ -4,13 +4,17 @@
 // - 0600 on creation and on every read of a copied file (chmod once, like loadToken).
 // - Single writer: only this daemon's manager. Two daemons must use one stateDir each (the tmux socket is per stateDir);
 //   two daemons sharing one stateDir are a documented limit (no lock; json-file's last write wins).
-// - No settings token until M2 (hooks): add it to TuiMeta and a migration branch in parseRegistry then; unknown fields
-//   are ignored here already, so the change is additive.
+// - No settings token until M2 (hooks), then an optional `hookToken`: the per-session loopback credential, 64 lowercase hex
+//   characters (0600 here and in the settings file). REGISTRY_VERSION stays 1: the field is additive, an older daemon drops
+//   unknown fields and its rows still load; hooks then fail and the sidebars degrade (acceptable on downgrade).
 import { chmodSync, readFileSync, renameSync, statSync } from "node:fs";
 import { UUID } from "../claude-catalogue.ts";
 import { createJsonFile } from "../json-file.ts";
 
 export type TuiSessionState = "running" | "exited";
+
+/** The per-session hook credential shape (GH-7 plan §2.1): 32 random bytes as lowercase hex. */
+const HOOK_TOKEN = /^[0-9a-f]{64}$/;
 
 /** One persisted row (DESIGN section 5's metadata): the tmux name is derived (`ccui_<sessionId>`), never stored twice. */
 export type TuiMeta = {
@@ -26,6 +30,8 @@ export type TuiMeta = {
   exitCode?: number;
   /** Epoch ms, set when state is "exited", cleared on restart. Not part of the prune measure (createdAt is). */
   exitedAt?: number;
+  /** M2: the loopback hook endpoint's per-session token; absent on a row created before hooks (reconcile fills it). */
+  hookToken?: string;
 };
 
 export type TuiRegistryData = { version: 1; sessions: TuiMeta[] };
@@ -44,6 +50,8 @@ const normalise = (raw: unknown): TuiMeta | undefined => {
   if (!isNum(r.createdAt)) return undefined;
   if (r.state !== "running" && r.state !== "exited") return undefined;
   const out: TuiMeta = { sessionId: r.sessionId, claudeSessionId: r.claudeSessionId, name: r.name, cwd: r.cwd, createdAt: r.createdAt, state: r.state };
+  // An invalid token is dropped, the row kept (hooks regenerate on the next reconcile; the session is unaffected).
+  if (typeof r.hookToken === "string" && HOOK_TOKEN.test(r.hookToken)) out.hookToken = r.hookToken;
   // Tombstone fields belong to an exited row only: a running row's are dropped, reconcile decides it is alive.
   if (r.state === "exited") {
     if (isNum(r.exitCode)) out.exitCode = r.exitCode;
@@ -53,10 +61,11 @@ const normalise = (raw: unknown): TuiMeta | undefined => {
 };
 
 /** The persisted fields of a record (runtime state — listeners, pollers, the ring — never reaches the file). */
-export const metaOf = (r: Pick<TuiMeta, "sessionId" | "claudeSessionId" | "name" | "cwd" | "createdAt" | "state"> & { exitCode?: number; exitedAt?: number }): TuiMeta => {
+export const metaOf = (r: Pick<TuiMeta, "sessionId" | "claudeSessionId" | "name" | "cwd" | "createdAt" | "state"> & { exitCode?: number; exitedAt?: number; hookToken?: string }): TuiMeta => {
   const out: TuiMeta = { sessionId: r.sessionId, claudeSessionId: r.claudeSessionId, name: r.name, cwd: r.cwd, createdAt: r.createdAt, state: r.state };
   if (r.exitCode !== undefined) out.exitCode = r.exitCode;
   if (r.exitedAt !== undefined) out.exitedAt = r.exitedAt;
+  if (typeof r.hookToken === "string" && HOOK_TOKEN.test(r.hookToken)) out.hookToken = r.hookToken;
   return out;
 };
 
