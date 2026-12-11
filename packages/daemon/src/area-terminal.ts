@@ -47,6 +47,8 @@ export function createTerminalArea(ctx: TerminalAreaContext, conn: Connection): 
     // A TUI Session's Attach PTY is addressed as tui:<sessionId> (Q1): its input and size are routed into the
     // Attach PTY's queue, and terminal.close detaches the connection (the tmux session keeps running, C3).
     const tuiTerm = tui.terminal(msg.terminalId);
+    // A TUI Session attaches through tui.attach (it must snapshot and answer tui.attach.result, Q1).
+    if (msg.type === "terminal.attach" && tuiTerm) return r.fail("bad_request", `use tui.attach for a TUI Session terminal ${msg.terminalId}`);
     if (msg.type === "terminal.close" && tuiTerm) {
       tui.detach(tuiTerm.sessionId, conn.ws);
       return r.reply({});

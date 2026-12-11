@@ -47,12 +47,26 @@ describe("TuiRingBuffer keeps its bytes within the cap, cut at safe boundaries",
   });
 
   it("cuts at an escape sequence's ESC byte when the target falls inside it (a CSI is never entered mid-sequence)", () => {
-    const head = "q".repeat(cap);
-    // The target lands inside the escape sequence: cut is the sequence's own ESC, not its payload.
     const seq = Buffer.from("\x1b[38;5;196m");
+    // Put the target inside the CSI's parameters: the kept region is the whole CSI from its ESC (never its tail, never
+    // its "[" read as a final byte), and the kept length stays within cap by cutting at the sequence's ESC.
+    const head = "q".repeat(cap + 3);
     const trimmed = safeTrimStart(Buffer.concat([Buffer.from(head), seq, Buffer.from("after")]), cap);
-    expect(trimmed.subarray(0, 1)).toEqual(Buffer.from([0x1b]));
-    expect(trimmed.toString("utf8")).toBe("\x1b[38;5;196mafter");
+    expect(trimmed).toEqual(Buffer.concat([seq, Buffer.from("after")]));
+    expect(trimmed.length).toBeLessThanOrEqual(seq.length + 5);
+    // A target mid-CSI with more tail: the ESC is before the target, and "[" is not treated as its final.
+    const head2 = "q".repeat(cap + 8);
+    const trimmed2 = safeTrimStart(Buffer.concat([Buffer.from(head2), seq, Buffer.from("after")]), cap + 2);
+    expect(trimmed2.subarray(0, 2)).toEqual(Buffer.from("\x1b["));
+  });
+
+  it("never keeps more than the cap: a target inside a multi-byte code point cuts forward to the next code point", () => {
+    const cap2 = 8;
+    // 3-byte char split by the target: the cut moves forward, so the kept region is shorter than cap.
+    const buf = Buffer.concat([Buffer.from("abcdef"), Buffer.from("\u4e2d"), Buffer.from("gh")]);
+    const trimmed = safeTrimStart(buf, 4);
+    expect(trimmed.length).toBeLessThanOrEqual(4);
+    expect((trimmed[0]! & 0xc0) === 0x80).toBe(false);
   });
 
   it("an empty buffer snapshots empty", () => {

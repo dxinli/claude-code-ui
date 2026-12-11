@@ -30,18 +30,32 @@ export function safeTrimStart(buf: Buffer, cap: number): Buffer {
     const esc = buf.indexOf(0x1b, target);
     if (esc >= 0) cut = esc;
   }
-  // The target fell inside an escape sequence (its ESC, found before the target, has no final byte until past it): the cut
-  // is that sequence's own ESC byte, never its payload.
+  // The target fell inside an escape sequence (the sequence opened before it has no final byte yet): never start
+  // mid-sequence ("[" of a CSI is its parameter introducer, not a final). Starting at the sequence's ESC would keep
+  // more than `cap`, which the ring must never do, so the cut moves to the first safe byte after the sequence.
   const lastEsc = buf.lastIndexOf(0x1b, target - 1);
-  if (lastEsc >= 0 && !buf.subarray(lastEsc + 1, target).some(isFinal)) cut = lastEsc;
-  if (cut < buf.length && isContinuation(buf[cut]!)) {
-    // The target arithmetic landed mid-code-point: the cut is that code point's lead byte (backward), so the kept bytes start a whole char.
-    let lead = cut;
-    while (lead > 0 && isContinuation(buf[lead - 1]!)) lead--;
-    if (lead > 0) cut = lead;
-    else while (cut < buf.length && isContinuation(buf[cut]!)) cut++; // an orphaned continuation: skip past it
-  }
+  if (lastEsc >= 0 && !sequenceClosed(buf, lastEsc, target)) cut = Math.max(cut, sequenceEnd(buf, lastEsc));
+  // A continuation byte cannot start the kept bytes (a split code point). Cut forward to the next whole code point:
+  // moving back to the lead would keep more than `cap` bytes, which the ring must never do.
+  if (cut < buf.length && isContinuation(buf[cut]!)) while (cut < buf.length && isContinuation(buf[cut]!)) cut++;
   return buf.subarray(cut);
+}
+
+/** True when the escape sequence opened at `esc` has its final byte before `upto`. CSI (ESC [) completes on a final
+ * byte after its parameters; other sequences on any final byte after the introducer. */
+function sequenceClosed(buf: Buffer, esc: number, upto: number): boolean {
+  const intro = buf[esc + 1];
+  const from = intro === 0x5b /* [ */ ? esc + 2 : esc + 1;
+  for (let i = from; i < upto; i++) if (isFinal(buf[i]!)) return true;
+  return false;
+}
+
+/** The index just after the escape sequence opened at `esc`'s final byte (the end of the buffer when it never closes). */
+function sequenceEnd(buf: Buffer, esc: number): number {
+  const intro = buf[esc + 1];
+  const from = intro === 0x5b /* [ */ ? esc + 2 : esc + 1;
+  for (let i = from; i < buf.length; i++) if (isFinal(buf[i]!)) return i + 1;
+  return buf.length;
 }
 
 /**

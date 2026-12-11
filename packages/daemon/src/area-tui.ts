@@ -8,10 +8,10 @@ import type { DaemonContext } from "./daemon-context.ts";
 import type { Area, Connection, Handlers, Msg, Respond } from "./dispatch.ts";
 import { tuiTerminalId } from "@claude-ui/protocol";
 
-export type TuiAreaContext = Pick<DaemonContext, "allowed" | "isRemoving" | "tui">;
+export type TuiAreaContext = Pick<DaemonContext, "allowed" | "isRemoving" | "tui" | "addProject">;
 
 export function createTuiArea(ctx: TuiAreaContext, conn: Connection): Area<TuiTypes> {
-  const { allowed, isRemoving, tui } = ctx;
+  const { allowed, isRemoving, tui, addProject } = ctx;
 
   const create = async (msg: Msg<"tui.create">, r: Respond) => {
     const cwd = allowed(msg.cwd);
@@ -26,6 +26,8 @@ export function createTuiArea(ctx: TuiAreaContext, conn: Connection): Area<TuiTy
     if (isRemoving(cwd)) return r.fail("worktree_removing", "This worktree is being removed");
     const created = await tui.create({ cwd, name: msg.name, resume: msg.resume });
     if (created && "code" in created) return r.fail(created.code, created.message);
+    // Like session.create: a created session's cwd is a project, so its row shows in session.list (R15).
+    addProject(cwd);
     return r.reply(created);
   };
 

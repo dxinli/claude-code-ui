@@ -8,10 +8,3 @@ export const decodeTuiOutput = (b64: string): Uint8Array => {
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   return bytes;
 };
-
-/** The pane bytes as a binary string (each char code one byte), for xterm.write. */
-export const binaryString = (bytes: Uint8Array): string => {
-  let s = "";
-  for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]!);
-  return s;
-};

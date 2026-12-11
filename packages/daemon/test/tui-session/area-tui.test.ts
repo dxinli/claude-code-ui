@@ -38,7 +38,8 @@ const setup = (run: TmuxRunner) => {
   });
   const sent: ServerMessage[] = [];
   const conn = { ws: { bufferedAmount: 0 } as never, send: (m: ServerMessage) => sent.push(m), sameHost: true, sameBrowser: true, fromHub: false, nonceFor: () => "" };
-  const area = createTuiArea({ allowed: (p) => (p === REAL ? REAL : undefined), isRemoving: () => false, tui }, conn);
+  const projects: string[] = [];
+  const area = createTuiArea({ allowed: (p) => (p === REAL ? REAL : undefined), isRemoving: () => false, tui, addProject: (cwd) => projects.push(cwd) }, conn);
   const call = async (type: "tui.create" | "tui.attach" | "tui.detach", msg: Record<string, unknown>) => {
     sent.length = 0;
     const r: Respond = {
@@ -48,18 +49,20 @@ const setup = (run: TmuxRunner) => {
     await (area.handlers[type] as (m: never, r: Respond) => unknown)({ type, reqId: "1", ...msg } as never, r);
     return sent;
   };
-  return { tui, area, call, conn, sent, dir };
+  return { tui, area, call, conn, sent, dir, projects };
 };
 
 describe("tui.create through the area", () => {
-  it("replies the created session (mode tui, the tui: terminal id) after the gates", async () => {
-    const { call } = setup(recording().run);
+  it("replies the created session (mode tui, the tui: terminal id) and opens its project", async () => {
+    const { call, projects } = setup(recording().run);
     const out = await call("tui.create", { name: "demo", cwd: REAL });
     expect(out[0]).toMatchObject({ type: "reply" });
     expect(out[0] && "result" in out[0] && out[0].type === "reply").toBe(true);
     const result = (out[0] as { result: { session: { mode: string; terminalId: string } } }).result;
     expect(result.session.mode).toBe("tui");
     expect(result.session.terminalId).toMatch(/^tui:/);
+    // R15: the cwd joins the project list, so the TUI row is listed like an SDK session's.
+    expect(projects).toEqual([REAL]);
   });
 
   it("refuses a cwd outside the roots and one being removed", async () => {
@@ -89,6 +92,12 @@ describe("tui.attach through the area", () => {
     const sessionId = (created as { session: { id: string } }).session.id;
     expect(await call("tui.detach", { sessionId })).toMatchObject([{ type: "reply" }]);
     expect(await call("tui.detach", { sessionId: "nope" })).toMatchObject([{ type: "reply" }]);
+  });
+
+  it("a failed create opens no project (only a created session's cwd is)", async () => {
+    const { call, projects } = setup(async () => ({ status: 127, stdout: "", stderr: "tmux: not found" }));
+    expect(await call("tui.create", { name: "n", cwd: REAL })).toMatchObject([{ type: "error", code: "tmux_missing" }]);
+    expect(projects).toEqual([]);
   });
 
   it("close detaches every session of the connection", async () => {

@@ -3,7 +3,7 @@
 // and hands the bytes to the TuiRuntime, which appends them to the Live Output ring and fans them out. The open/read/scheduler
 // are injected so the state machine is unit-testable; only fifo.test.ts uses a real FIFO (C11).
 import { execFile } from "node:child_process";
-import { constants as fsConstants, mkdirSync, openSync, readSync } from "node:fs";
+import { closeSync, constants as fsConstants, mkdirSync, openSync, readSync } from "node:fs";
 import { join } from "node:path";
 import { Buffer } from "node:buffer";
 
@@ -26,6 +26,7 @@ export type FifoSourceOptions = {
   path: string;
   open?: (path: string) => number;
   read?: (fd: number, buf: Buffer) => number;
+  close?: (fd: number) => void;
   schedule?: (fn: () => void, ms: number) => NodeJS.Timeout;
 };
 
@@ -44,6 +45,7 @@ export function createFifoSource(o: FifoSourceOptions): FifoSource {
   // O_RDONLY | O_NONBLOCK: POSIX never blocks an open read side without a writer (Q3) — readSync throws EAGAIN instead.
   const open = o.open ?? ((path: string) => openSync(path, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK));
   const read = o.read ?? ((fd: number, buf: Buffer) => readSync(fd, buf, 0, READ_BYTES, null));
+  const close = o.close ?? closeSync;
   const schedule = o.schedule ?? ((fn, ms) => {
     const t = setTimeout(fn, ms);
     (t as unknown as { unref?: () => void }).unref?.();
@@ -51,6 +53,8 @@ export function createFifoSource(o: FifoSourceOptions): FifoSource {
   });
   let timer: NodeJS.Timeout | undefined;
   let fd: number | undefined;
+  /** A byte was read: from then on a 0 read is the writer's close, before that it is the poll's no-data answer. */
+  let chunkSeen = false;
 
   /** One poll: read until the writer's buffer drains (EAGAIN), then reschedule. 0 is writer-close; any other failure ends. */
   const poll = (onChunk: (chunk: Buffer) => void, onEnd: (why: string) => void) => {
@@ -63,8 +67,14 @@ export function createFifoSource(o: FifoSourceOptions): FifoSource {
         if ((err as NodeJS.ErrnoException).code === "EAGAIN") break;
         return void onEnd((err as NodeJS.ErrnoException).code ?? "read_failed");
       }
-      if (n === 0) return void onEnd("eof");
+      if (n === 0) {
+        // A read of 0 is the writer's close — after a writer ever opened. Before that (a fresh FIFO, no pipe-pane
+        // writer yet) a non-blocking read reports 0 on Linux: keep polling instead of ending output.
+        if (!chunkSeen) return void (timer = schedule(() => poll(onChunk, onEnd), POLL_MS));
+        return void onEnd("eof");
+      }
       if (n < 0) break; // EAGAIN the way a raw read reports it
+      chunkSeen = true;
       onChunk(buf.subarray(0, n));
     }
     timer = schedule(() => poll(onChunk, onEnd), POLL_MS);
@@ -82,6 +92,12 @@ export function createFifoSource(o: FifoSourceOptions): FifoSource {
     stop() {
       if (timer) clearTimeout(timer);
       timer = undefined;
+      if (fd !== undefined) {
+        try {
+          close(fd);
+        } catch {}
+        fd = undefined;
+      }
     },
   };
 }

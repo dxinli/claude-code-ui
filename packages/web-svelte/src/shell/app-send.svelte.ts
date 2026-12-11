@@ -27,8 +27,8 @@ import { raf, watch } from "./runes.svelte.ts";
 export function createSend(app: App): SendSlice {
   let optimistic = $state.raw<Record<string, Pending[]>>({});
   let draftCwd = $state.raw<string>();
-  // A new session starts in the TUI mode (R16); the SDK mode is an explicit pick in the tab.
-  let pick = $state.raw<DraftPick>({ ...NEW_DRAFT, sessionMode: "tui" });
+  // A new session starts in the TUI mode (R16, the draft default); the SDK mode is an explicit pick in the tab.
+  let pick = $state.raw<DraftPick>(NEW_DRAFT);
   let defaultMode = $state.raw<PermissionMode>("default");
   let insert = $state.raw<string>();
   let dockInsert = $state.raw<Record<string, string>>({});

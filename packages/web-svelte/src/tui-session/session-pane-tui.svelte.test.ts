@@ -125,8 +125,10 @@ const render = (client: ReturnType<typeof fakeClient>, status: "connected" | "re
       onCloseTab: () => {},
     }),
   );
-/** The decoded bytes of `text`, the way xterm.write receives them (one char code per byte). */
-const bytes = (text: string) => String.fromCharCode(...Array.from(Buffer.from(text)));
+/** The decoded bytes of `text`, as xterm.write receives them (a Uint8Array of the raw bytes). */
+const bytes = (text: string) => new Uint8Array(Buffer.from(text));
+/** One raw byte sequence, as xterm.write receives it. */
+const raw = (...n: number[]) => new Uint8Array(n);
 
 it("attaches on mount: reset then the decoded snapshot, then live frames decoded", async () => {
   const c = fakeClient();
@@ -141,6 +143,23 @@ it("attaches on mount: reset then the decoded snapshot, then live frames decoded
   c.emit({ type: "terminal.output", terminalId: "tui:tui-s1", data: Buffer.from("live\n").toString("base64") } as never);
   await settle();
   expect(t.written).toEqual([bytes("older\n"), bytes("live\n")]);
+  // Non-ASCII bytes are written as they are: xterm reads a string as UTF-16 code points (C8), so the wire bytes
+  // (CJK, an emoji, a lone 0xff) must reach it untouched.
+  c.emit({ type: "terminal.output", terminalId: `tui:tui-s1`, data: Buffer.concat([Buffer.from("你好🎉"), Buffer.from([0xff])]).toString("base64") } as never);
+  await settle();
+  expect(t.written[2]).toEqual(new Uint8Array(Buffer.concat([Buffer.from("你好🎉"), Buffer.from([0xff])])));
+  expect(t.written[2]![0]).toBe(0xe4); // the CJK lead byte, not U+00E4 as a string would make it
+  expect(t.written[2]![t.written[2]!.length - 1]).toBe(0xff); // the lone 0xff is not U+FFFD
+});
+
+it("a refused attach surfaces its error in the header", async () => {
+  const c = fakeClient();
+  c.request = vi.fn(async () => {
+    throw Object.assign(new Error("no TUI session tui-s1"), { code: "session_not_found" });
+  });
+  await render(c);
+  await flush();
+  expect(el.querySelector("[data-testid=tui-session-error]")?.textContent).toBe("no TUI session tui-s1");
 });
 
 it("sends typed input through terminal.input with the tui: id, and errors surface in the header", async () => {

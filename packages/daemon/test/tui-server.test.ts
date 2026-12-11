@@ -84,28 +84,35 @@ const open = () =>
     ws.on("error", reject);
   });
 
-/** Sends one request and collects what comes back until the socket settles. */
-const ask = (ws: WebSocket, msg: Record<string, unknown>) =>
-  new Promise<ServerMessage[]>((resolve) => {
+/** Sends one request and collects what comes back until the socket settles (the request's answer is the first reply or error with its reqId). */
+const ask = (ws: WebSocket, msg: Record<string, unknown>) => {
+  const reqId = String(++ask.n);
+  return new Promise<ServerMessage[]>((resolve) => {
     const out: ServerMessage[] = [];
     const done = (m: ServerMessage) => {
       out.push(m);
-      if (m.type === "reply" || m.type === "error" || m.type === "tui.attach.result") {
-        setTimeout(() => resolve(out), 30); // let any frame that follows on the same socket settle
+      if (("reqId" in m && m.reqId === reqId && (m.type === "reply" || m.type === "error" || m.type === "tui.attach.result")) || (m.type === "tui.attach.result" && m.reqId === reqId)) {
+        setTimeout(() => (ws.off("message", on), resolve(out)), 30); // let any frame that follows on the same socket settle
       }
     };
-    ws.on("message", (data) => done(JSON.parse(String(data))));
-    ws.send(JSON.stringify({ reqId: "1", ...msg }));
+    const on = (data: WebSocket.RawData) => done(JSON.parse(String(data)));
+    ws.on("message", on);
+    ws.send(JSON.stringify({ reqId, ...msg }));
   });
+};
+ask.n = 0;
 
 describe("TUI frames over a real socket (fake manager)", () => {
   it("tui.create replies the created session; the row appears in session.list", async () => {
     const ws = await open();
     const out = await ask(ws, { type: "tui.create", name: "demo", cwd: webRoot });
-    expect(out[0]).toMatchObject({ type: "reply" });
-    expect((out[0] as { result: { session: SessionListItem } }).result.session).toMatchObject({ mode: "tui", cwd: webRoot, state: "running" });
+    expect(out.find((m) => m.type === "reply")).toBeTruthy();
+    expect((out.find((m) => m.type === "reply") as { result: { session: SessionListItem } }).result.session).toMatchObject({ mode: "tui", cwd: webRoot, state: "running" });
+    // The fake manager's row is a listed TUI Session once its cwd is a project (the real tui.create opens it, R15).
+    await ask(ws, { type: "project.open", cwd: webRoot });
     const listed = await ask(ws, { type: "session.list" });
-    expect(listed.some((m) => m.type === "reply")).toBe(true);
+    const sessions = ((listed.find((m) => m.type === "reply") as { result: { sessions: SessionListItem[] } }).result.sessions ?? []);
+    expect(sessions.find((s) => s.id === "tui-session-1")).toMatchObject({ mode: "tui", title: "demo" });
     expect(f.calls.some((c) => c.startsWith("create:"))).toBe(true);
   });
 
@@ -114,11 +121,18 @@ describe("TUI frames over a real socket (fake manager)", () => {
     await ask(ws, { type: "tui.create", name: "demo", cwd: webRoot });
     const out = await ask(ws, { type: "tui.attach", sessionId: "tui-session-1" });
     const attachResult = out.find((m) => m.type === "tui.attach.result");
-    expect(attachResult).toMatchObject({ reqId: "1", sessionId: "tui-session-1", terminalId: "tui:tui-session-1", scrollback: Buffer.from("older\n").toString("base64") });
+    expect(attachResult).toMatchObject({ sessionId: "tui-session-1", terminalId: "tui:tui-session-1", scrollback: Buffer.from("older\n").toString("base64") });
     // A live chunk after the result streams on the same socket, after the snapshot (no torn screen).
     const listener = f.listeners.get("tui-session-1")?.values().next().value;
     listener?.onOutput(Buffer.from("live\n").toString("base64"));
     await new Promise((r) => setTimeout(r, 30));
+    ws.close();
+  });
+
+  it("terminal.attach on a tui: id is bad_request (tui.attach is the snapshot path)", async () => {
+    const ws = await open();
+    const out = await ask(ws, { type: "terminal.attach", terminalId: "tui:tui-session-1" });
+    expect(out.find((m) => m.type === "error")).toMatchObject({ code: "bad_request" });
     ws.close();
   });
 

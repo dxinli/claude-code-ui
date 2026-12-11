@@ -26,9 +26,9 @@
   <!-- Just created: shown before its subscribe reply, so the card is never blank. -->
   {@const v = app.ws.viewOf(id)}
   {@const onScreen = app.split.onScreen(id)}
-  {#if (v || s?.mode === "tui" || (onScreen && app.ws.loadingTab(id))) && !(v && !s) && (onScreen || offScreen.current)}
+  {#if ((s && (v || s.mode === "tui")) || (onScreen && app.ws.loadingTab(id))) && (onScreen || offScreen.current)}
     <div data-session-id={id} style:display={onScreen ? undefined : "none"} {...app.split.inSplit(id) ? app.split.splitProps(id) : { class: "flex min-h-0 min-w-0 flex-1 flex-col" }}>
-      {#if v && s}
+      {#if s && (v || s.mode === "tui")}
         <!-- Only the active tab (in a split: the active split) is "active": a hidden tab's mounted pane must not stop its turn on Esc. -->
         <SessionTab {id} {s} {v} pend={app.send.optimistic[id]} o={{ active: id === app.ws.activeId }} />
       {:else}

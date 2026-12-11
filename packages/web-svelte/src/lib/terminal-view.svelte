@@ -36,10 +36,10 @@
     focusedOnly?: boolean;
     onSend?: (text: string) => void;
     attach(): Promise<{ scrollback: string }>;
-    /** Registers the live-frame listener; the view writes its frames into its own xterm. */
-    subscribeOutput(listener: (data: string) => void): () => void;
-    /** The snapshot's wire form (UTF-8 for the shell, base64 for the TUI) back into the bytes xterm writes. */
-    replay(scrollback: string): string;
+    /** Registers the live-frame listener (UTF-8 text for the shell, bytes for the TUI); the view writes them into its own xterm. */
+    subscribeOutput(listener: (data: string | Uint8Array) => void): () => void;
+    /** The snapshot's wire form (UTF-8 for the shell, base64 for the TUI) back into what xterm writes. */
+    replay(scrollback: string): string | Uint8Array;
     input(data: string): void;
     resize(cols: number, rows: number): void;
     detach(): void;
