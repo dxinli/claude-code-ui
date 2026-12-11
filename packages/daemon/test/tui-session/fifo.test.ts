@@ -1,11 +1,11 @@
 // @module-tag user-visible
 import { execFileSync } from "node:child_process";
-import { closeSync, mkdtempSync, openSync, rmSync } from "node:fs";
+import { closeSync, mkdtempSync, openSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { constants as fsConstants } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { createFifoSource, fifoPath } from "../../src/tui-session/fifo.ts";
+import { createFifoSource, ensureFifo, fifoPath } from "../../src/tui-session/fifo.ts";
 
 const posix = process.platform !== "win32";
 const O_WRONLY_NONBLOCK = fsConstants.O_WRONLY | fsConstants.O_NONBLOCK;
@@ -116,6 +116,27 @@ describe("a real FIFO (POSIX)", () => {
       closeSync(writeFd);
       await new Promise((r) => setTimeout(r, 60));
       expect(ends).toEqual(["eof"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("ensureFifo (reconcile and restart reuse a session's FIFO)", () => {
+  it.runIf(posix)("creates it once, keeps an existing FIFO, and replaces a regular file with a FIFO", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tui-fifo-ensure-"));
+    try {
+      const path = join(dir, "s.fifo");
+      await ensureFifo(path);
+      expect(statSync(path).isFIFO()).toBe(true);
+      // A second call over the same FIFO is not an error (makeFifo's EEXIST).
+      await ensureFifo(path);
+      expect(statSync(path).isFIFO()).toBe(true);
+      // A regular file at the path (a stray copy) is not a usable pipe: replaced.
+      const other = join(dir, "t.fifo");
+      writeFileSync(other, "stray");
+      await ensureFifo(other);
+      expect(statSync(other).isFIFO()).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
