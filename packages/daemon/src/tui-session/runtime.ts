@@ -92,6 +92,7 @@ export function createTuiRuntime(o: TuiRuntimeOptions): TuiRuntime {
   let source: FifoSource | undefined;
   let outputDegraded = false;
   let respawned = false;
+  let closed = false;
   const listeners = new Set<Listener>();
 
   /** The staged FIFO bytes: emitted as frames of at most MAX_RAW_FRAME_BYTES once full (Q5). */
@@ -118,6 +119,8 @@ export function createTuiRuntime(o: TuiRuntimeOptions): TuiRuntime {
   };
 
   const respawn = async () => {
+    // close() killed the Attach PTY itself: its exit is not a failure to respawn (the tmux session keeps running).
+    if (closed) return;
     if (respawned) return (outputExited(), void 0);
     respawned = true;
     try {
@@ -143,6 +146,7 @@ export function createTuiRuntime(o: TuiRuntimeOptions): TuiRuntime {
     master.fd = fd;
     master.socket = socket;
     pty.resize(TUI_INITIAL_COLS, TUI_INITIAL_ROWS);
+    // a respawn after the session was closed already: kill it at once, the runtime is gone.
     // A tmux client must keep consuming its own redraw stream: drained, never forwarded (C2).
     pty.onData(() => {});
     pty.onExit(onAttachExit);
@@ -189,6 +193,7 @@ export function createTuiRuntime(o: TuiRuntimeOptions): TuiRuntime {
       emit();
     },
     close() {
+      closed = true;
       source?.stop();
       source = undefined;
       stopQueue(master);

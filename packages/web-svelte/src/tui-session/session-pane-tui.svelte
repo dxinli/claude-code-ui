@@ -3,7 +3,7 @@
   import { tuiTerminalId } from "@claude-ui/protocol";
   import type { ConnectionStatus } from "@web/client.ts";
   import type { Client } from "@/files/terminal-panel.types.ts";
-  import { binaryString, decodeTuiOutput } from "@web/tui-output.ts";
+  import { decodeTuiOutput } from "@web/tui-output.ts";
   import { inputParts } from "@web/terminal-panel-model.ts";
   import TerminalView from "@/lib/terminal-view.svelte";
   import SessionPaneTuiHeader from "./session-pane-tui-header.svelte";
@@ -25,13 +25,18 @@
   const termId = s.terminalId || tuiTerminalId(s.id);
   let error = $state<string | undefined>();
 
-  const attach = () => client.request<TuiAttachResult>({ type: "tui.attach", sessionId: s.id });
-  const replay = (scrollback: string) => binaryString(decodeTuiOutput(scrollback));
-  const subscribeOutput = (listener: (data: string) => void) =>
+  const attach = () =>
+    client.request<TuiAttachResult>({ type: "tui.attach", sessionId: s.id }).catch((e: Error) => {
+      if (e.message !== "disconnected") error = e.message;
+      throw e; // the view keeps its (empty) screen; a reconnect attaches again
+    });
+  // base64 on the wire (raw pane bytes are not UTF-8): the bytes go to xterm.write as they are. A string would be
+  // read as UTF-16 code points, turning CJK/emoji into Latin-1 garbage (C8).
+  const replay = (scrollback: string) => decodeTuiOutput(scrollback);
+  const subscribeOutput = (listener: (data: string | Uint8Array) => void) =>
     client.onTerminal((m) => {
       if (m.type !== "terminal.output" || m.terminalId !== termId) return;
-      // base64 on the wire (raw pane bytes are not UTF-8): decoded before xterm.write (C8).
-      listener(binaryString(decodeTuiOutput(m.data)));
+      listener(decodeTuiOutput(m.data));
     });
   const sendInput = (data: string) => {
     for (const part of inputParts(data))

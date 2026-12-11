@@ -191,10 +191,25 @@ describe("the Attach PTY of a TUI Session (fake PTY, fake FIFO)", () => {
     expect(slowCalls).toEqual([]);
   });
 
-  it("close kills the Attach PTY and stops the reader; tmux is not touched", () => {
-    const { rt, pty } = setup();
+  it("close kills the Attach PTY and stops the reader; tmux is not touched (and no respawn after the close)", () => {
+    let spawns = 0;
+    const pty = fakePty();
+    const rt = createTuiRuntime({
+      sessionId: "s3",
+      tmuxName: "ccui_s3",
+      attachArgv: ["tmux", "attach-session", "-t", "ccui_s3"],
+      cwd: "/repo",
+      fifoPath: "/state/tui/s3.fifo",
+      spawnPty: vi.fn(() => (spawns++, pty)) as never,
+      writeMaster: () => 0,
+      makeSource: () => ({ start: () => {}, stop: () => {} }) as never,
+      hasSession: async () => true,
+    });
+    rt.start();
     rt.close();
     expect(pty.killed).toBe(1);
+    // The killed Attach PTY's exit is the close itself, not a failure: no respawn.
+    expect(spawns).toBe(1);
   });
 
   it("the capture backfill lands in the ring before the first attach's snapshot", () => {

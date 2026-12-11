@@ -49,6 +49,8 @@ type TuiRecord = {
   listeners: Map<object, TuiListener>;
   poll?: NodeJS.Timeout;
   exited?: boolean;
+  /** The one exit path: state exited, the poll stopped, tui.state broadcast. */
+  setExited?: () => void;
 };
 
 export type TuiManager = {
@@ -109,18 +111,24 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
     }
     const sessionId = randomUUID();
     const claudeSessionId = randomUUID();
-    const tmuxName = `ccui_${sessionId.slice(0, 8)}`;
+    let created = false; // new-session ran: a later failure kills it, never leaving an unmanaged tombstone
+    // DESIGN section 7: the tmux name carries the whole Session ID (M1's reconcile maps it back unambiguously).
+    const tmuxName = `ccui_${sessionId}`;
     try {
       await adapter.ensureConfig();
       await adapter.newSession(tmuxName, cwd, 120, 36, startCommand({ cwd, claudeBin: bin, sessionId: claudeSessionId, resume }));
+      created = true;
       const fifo = fifoPath(o.stateDir, sessionId);
       await makeFifo(fifo);
       await adapter.runPipePane(tmuxName, fifo);
       await adapter.setSessionOptions(tmuxName);
-      // Backfill once (Q6.7): duplicates with the first live draw are harmless.
+      // Backfill once (Q6.7): the pane's current screen seeds the ring before any live draw; duplicates with the
+      // first live draw are harmless.
+      let capture = "";
       try {
-        await adapter.capturePane(tmuxName);
+        capture = await adapter.capturePane(tmuxName);
       } catch {}
+      const holder: { rec?: TuiRecord } = {};
       const runtime = createTuiRuntime({
         sessionId,
         tmuxName,
@@ -129,13 +137,19 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
         fifoPath: fifo,
         ring: new TuiRingBuffer(o.ringBytes ?? TUI_RING_BUFFER_BYTES),
         hasSession: (n) => adapter.hasSession(n),
+        // A second Attach PTY death, tmux still alive: exited, and the pane poll stops (it is done).
+        onState: (state) => {
+          if (state === "exited") holder.rec?.setExited?.();
+        },
         ...(o.spawnPty && { spawnPty: o.spawnPty }),
         ...(o.writeMaster && { writeMaster: o.writeMaster }),
         ...(o.makeSource && { makeSource: o.makeSource }),
       });
-      runtime.seedRing(Buffer.alloc(0));
+      if (capture) runtime.seedRing(Buffer.from(capture));
       runtime.start();
       const rec: TuiRecord = { sessionId, claudeSessionId, name, cwd, tmuxName, createdAt: Date.now(), state: "running", runtime, listeners: new Map() };
+      rec.setExited = () => markExited(rec);
+      holder.rec = rec;
       records.set(sessionId, rec);
       // The exit poll (DESIGN section 6.3): pane_dead is the M0 signal; unref'd, cleared on exit and close.
       rec.poll = setInterval(() => void pollExit(rec), STATE_POLL_MS);
@@ -144,36 +158,45 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
       broadcast({ type: "sessions.changed" });
       return { session: row(rec) as unknown as SessionListItem };
     } catch (err) {
-      return { code: "tmux_failed", message: String((err as { message?: string }).message ?? err) };
+      // A partial create after new-session: no half-wired session is left behind (tmux killed, nothing registered).
+      if (created)
+        try {
+          await adapter.killSession(tmuxName);
+        } catch {}
+      return { code: (err as { code?: string }).code ?? "tmux_failed", message: String((err as { message?: string }).message ?? err) };
     }
   };
 
   /** The exit poll: pane_dead → exited once; the tmux tombstone stays for M1 to clean. */
+  /** The one exit path (pane_dead poll, a gone tmux server, a second Attach PTY death): idempotent. */
+  const markExited = (rec: TuiRecord) => {
+    if (rec.exited) return;
+    rec.exited = true;
+    rec.state = "exited";
+    clearInterval(rec.poll);
+    rec.poll = undefined;
+    broadcast({ type: "tui.state", sessionId: rec.sessionId, state: "exited" });
+  };
+
   const pollExit = async (rec: TuiRecord) => {
     if (rec.exited) return;
-    const exited = async () => {
-      if (rec.exited) return;
-      rec.exited = true;
-      rec.state = "exited";
-      clearInterval(rec.poll);
-      rec.poll = undefined;
-      broadcast({ type: "tui.state", sessionId: rec.sessionId, state: "exited" });
-    };
     try {
       const info = await adapter.inspect(rec.tmuxName);
-      if (!info.dead) return;
-      await exited();
+      if (info.dead) markExited(rec);
     } catch {
       // A gone tmux server answers like a dead pane: mark it exited too.
-      await exited();
+      markExited(rec);
     }
   };
 
   const attach = (sessionId: string, owner: object, l: TuiListener): { scrollback: string } | TuiManagerFailure => {
     const rec = record(sessionId);
     if (!rec) return { code: "session_not_found", message: `no TUI session ${sessionId}` };
-    // Atomic (Q1): register and snapshot in one synchronous step, no await between them.
+    // Atomic (Q1): register and snapshot in one synchronous step, no await between them. A re-attach of the same
+    // owner replaces its previous runtime listener: the old one would stream to a stale callback.
+    const previous = rec.listeners.get(owner);
     const { scrollback, detach } = rec.runtime.attach(l.onOutput, l.backlog);
+    previous?.detach?.();
     rec.listeners.set(owner, { ...l, detach });
     broadcast({ type: "tui.state", sessionId, state: rec.state, attached: true });
     return { scrollback };

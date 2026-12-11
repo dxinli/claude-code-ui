@@ -12,7 +12,7 @@ export const draftStartMode = (modes: PermissionMode[], defaultMode: PermissionM
 export const NEW_SESSION_MODES = PERMISSION_MODES.filter((m) => m !== "bypassPermissions");
 /** `model` and `effort` absent: not picked in the tab, the Project's settings or Default apply (draftStart). */
 export type DraftPick = Omit<StartOptions, "mode" | "model" | "effort"> & { mode?: PermissionMode; model?: string; effort?: Effort; sessionMode?: "sdk" | "tui" };
-export const NEW_DRAFT: DraftPick = {};
+export const NEW_DRAFT: DraftPick = { sessionMode: "tui" };
 export const projectEngines = (list: { engine: Engine }[]): Engine[] => (list.length ? list.map((e) => e.engine) : [DEFAULT_ENGINE]);
 export const autoUnavailable = (models: ModelInfo[], model: string) => tt("app.main.autoUnavailable", { model: models.find((m) => m.value === model)?.displayName ?? model });
 

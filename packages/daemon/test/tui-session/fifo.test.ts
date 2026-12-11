@@ -43,11 +43,32 @@ describe("the FIFO poll reader (fake open/read/scheduler)", () => {
     expect(ends).toEqual([]);
   });
 
-  it("ends on writer-close (read 0) and stops polling", () => {
-    const { src, chunks, ends, scheduled } = setup(() => [0]);
+  it("ends on writer-close (read 0 after bytes) and stops polling", () => {
+    const { src, chunks, ends, scheduled } = setup(() => [2, 0]);
     src.start((c) => chunks.push(c), (w) => ends.push(w));
     expect(ends).toEqual(["eof"]);
     expect(scheduled).toHaveLength(0);
+  });
+
+  it("a 0 read before any byte is not the writer's close: it keeps polling (a fresh FIFO, no pipe-pane writer yet)", () => {
+    const { src, chunks, ends, scheduled } = setup(() => [0, 0]);
+    src.start((c) => chunks.push(c), (w) => ends.push(w));
+    expect(ends).toEqual([]);
+    expect(scheduled).toHaveLength(1);
+  });
+
+  it("a 0 read after bytes arrived is the writer's close", () => {
+    const { src, ends } = setup(() => [3, 0]);
+    src.start(() => {}, (w) => ends.push(w));
+    expect(ends).toEqual(["eof"]);
+  });
+
+  it("stop closes the read fd", () => {
+    const closed: number[] = [];
+    const src = createFifoSource({ path: "/x", open: () => 11, read: () => -1, schedule: () => 1 as unknown as NodeJS.Timeout, close: (fd) => closed.push(fd) });
+    src.start(() => {}, () => {});
+    src.stop();
+    expect(closed).toEqual([11]);
   });
 
   it("ends on a read failure and stops polling", () => {
