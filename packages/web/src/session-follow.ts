@@ -437,22 +437,14 @@ export function createSessionFollow(host: FollowHost) {
       synced = false;
       notify();
       const at = gen;
-      const refresh = host.refreshList();
-      const settle: Promise<unknown>[] = [refresh];
+      const settle: Promise<unknown>[] = [host.refreshList()];
       const h = host.hashId();
       intent.clear();
       // The hash Session of a page load is only shown, not opened by the user: a removed project stays removed.
-      // Give a fast list answer one macrotask to name a TUI hash (it must never be SDK-subscribed); an SDK page-load
-      // link, whose list can be slow or never answer for a removed project, subscribes at once so its title can beat it.
-      if (h && !views[h])
-        settle.push(
-          (async () => {
-            await Promise.race([refresh, new Promise<void>((r) => setTimeout(r, 0))]);
-            if (views[h] || requested.has(h)) return;
-            if ((host.listed(h)?.mode ?? host.knownMode?.(h)) === "tui") return;
-            return subscribe(h);
-          })(),
-        );
+      // A TUI Session known before the list is never SDK-subscribed; an SDK (or not-yet-known) hash Session subscribes
+      // at once, so its reply can beat the list (the page-load link shows its title then). If the list later names a
+      // TUI row, `gone` keeps it (the unknown_session is expected).
+      if (h && !views[h] && (host.listed(h)?.mode ?? host.knownMode?.(h)) !== "tui") settle.push(subscribe(h));
       // Shown Sessions at once; background views through a small queue.
       // A background view of a Session that is no longer live (idle, not live) is dropped, unless it is unread: the list does not follow it either.
       const live = (id: string) => {
