@@ -104,8 +104,9 @@ describe("resumeTarget (the restart's Claude Session ID)", () => {
   });
 });
 
-/** A sessions dir with `<pid>.json` entries: the CLI's live holder files (cliHolders' source). */
-const claudeDirWith = (entries: { pid: number; sessionId: string }[]) => {
+/** A sessions dir with `<pid>.json` entries: the CLI's live holder files (cliHolders' source). `entrypoint: "sdk-ts"` is an
+ *  SDK-spawned CLI, never the TUI pane's. */
+const claudeDirWith = (entries: { pid: number; sessionId: string; entrypoint?: string }[]) => {
   const dir = mkdtempSync(join(tmpdir(), "tui-claude-"));
   mkdirSync(join(dir, "sessions"), { recursive: true });
   for (const e of entries) writeFileSync(join(dir, "sessions", `${e.pid}.json`), JSON.stringify(e));
@@ -130,5 +131,28 @@ describe("the probe's heldBy (drift detection)", () => {
   it("newestFor is the probe's folder read", async () => {
     const probe = createTranscriptProbe({ projectsDir: projects([[A, 1000], [B, 2000]]), claudeDir: claudeDirWith([]) });
     expect(await probe.newestFor(CWD)).toBe(B);
+  });
+});
+
+describe("SDK-spawned CLIs are not the TUI pane's (M1 review #3)", () => {
+  it("heldBy ignores an SDK holder; newestHeldFor skips an SDK-held newer transcript", async () => {
+    // B is newer and an SDK session holds it; A is the older transcript the TUI CLI holds. The pane is in A.
+    const dir = projects([[A, 1_000_000], [B, 1_100_000]]);
+    const claudeDir = claudeDirWith([
+      { pid: process.ppid, sessionId: A, entrypoint: "cli" },
+      { pid: process.pid, sessionId: B, entrypoint: "sdk-ts" },
+    ]);
+    const probe = createTranscriptProbe({ projectsDir: dir, claudeDir });
+    expect(await probe.heldBy(CWD, B)).toBe(false); // an SDK CLI is not this pane
+    expect(await probe.heldBy(CWD, A)).toBe(true);
+    expect(await probe.newestHeldFor(CWD)).toBe(A);
+    // Any holder (restart: not our target) still sees the SDK one.
+    expect(await probe.heldByAny(CWD, B)).toBe(true);
+  });
+
+  it("resumeTarget skips a transcript another live CLI (an SDK sibling) holds", async () => {
+    const dir = projects([[A, 1_000_000], [B, 1_100_000]]);
+    const r = await resumeTarget({ cwd: CWD, createdAt: 900_000, projectsDir: dir, stored: A, fresh: false, held: async (id) => id === B });
+    expect(r).toEqual({ claudeSessionId: A, resumed: true, reason: "newest" });
   });
 });

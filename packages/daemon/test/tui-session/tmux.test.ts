@@ -278,3 +278,24 @@ describe("startup reconcile primitives (M1)", () => {
     if (posix) expect(spawnSync("/bin/sh", ["-n", "-c", cmd], { encoding: "utf8" }).status).toBe(0);
   });
 });
+
+describe("real tmux empty-field shapes (M1 review #7/#8)", () => {
+  it("inspect of a signal-killed pane (three fields) is dead with an unknown code", async () => {
+    // tmux 3.4: `display-message -p '#{window_width} #{window_height} #{pane_dead} #{pane_dead_status} #{pane_current_path}'`
+    // prints "80 24 1" for a signal-killed pane (empty status and path collapse away).
+    const a = setup(recording({ status: 0, stdout: "80 24 1\n" }).run);
+    expect(await a.inspect("ccui_1")).toEqual({ width: 80, height: 24, dead: true, deadStatus: "", cwd: "" });
+  });
+
+  it("inspect of a live pane whose status is empty reads the path from the fourth field", async () => {
+    // "80 24 0  /cwd": the empty exit status collapses, so field 4 is the path, not a status.
+    const a = setup(recording({ status: 0, stdout: "80 24 0  /cwd/with space\n" }).run);
+    expect(await a.inspect("ccui_1")).toEqual({ width: 80, height: 24, dead: false, deadStatus: "", cwd: "/cwd/with space" });
+  });
+
+  it("reconcileProbe reads the bare dead tombstone '1' (no status, no path)", async () => {
+    const run: TmuxRunner = async (argv) =>
+      argv.includes("list-sessions") ? { status: 0, stdout: "ccui_1\n", stderr: "" } : { status: 0, stdout: "1\n", stderr: "" };
+    expect((await setup(run).reconcileProbe()).panes.get("ccui_1")).toEqual({ dead: true, exitCode: undefined, cwd: "", command: "" });
+  });
+});

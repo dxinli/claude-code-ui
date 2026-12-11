@@ -33,6 +33,7 @@ const setup = (o: Partial<TuiManagerOptions> = {}) => {
     // The newest the live CLI holds: the fake's newest when it is in `held`.
     newestHeldFor: vi.fn(async () => (state.newest && state.held.has(state.newest) ? state.newest : undefined)),
     heldBy: vi.fn(async (_cwd: string, id: string) => state.held.has(id)),
+    heldByAny: vi.fn(async (_cwd: string, id: string) => state.held.has(id)),
   };
   const manager = createTuiManager({
     socket: join(dir, "tmux.sock"),
@@ -106,5 +107,33 @@ describe("the /clear drift watcher", () => {
     s.state.held.add(id);
     await new Promise((r) => setTimeout(r, 50));
     expect(s.rows()[0]!.claudeSessionId).toBe(id);
+  });
+});
+
+describe("close() and an in-flight drift tick", () => {
+  it("a tick awaiting the holder probe cannot save the empty records after close()", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    let entered: () => void = () => {};
+    const enteredP = new Promise<void>((r) => (entered = r));
+    const transcript = {
+      newestFor: async () => B,
+      newestHeldFor: async () => {
+        entered();
+        await gate;
+        return B;
+      },
+      heldBy: async () => true,
+      heldByAny: async () => true,
+    };
+    const s = setup({ transcript });
+    await s.manager.create({ cwd: ROOT, name: "demo" });
+    await enteredP;
+    s.manager.close(); // saves the row, then clears records
+    release();
+    await new Promise((r) => setTimeout(r, 40));
+    // The regression: the resumed tick's commit() wrote `sessions: []` over the last-good row.
+    expect(s.rows()).toHaveLength(1);
+    expect(s.rows()[0]!.state).toBe("running");
   });
 });

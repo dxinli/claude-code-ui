@@ -1,5 +1,5 @@
 // @module-tag user-visible
-import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ServerMessage } from "@claude-ui/protocol";
@@ -42,7 +42,7 @@ const tmux = (o: { sessions: string[]; panes?: Record<string, string>; listFails
 };
 
 const setup = (o: Partial<TuiManagerOptions> = {}) => {
-  const dir = mkdtempSync(join(tmpdir(), "tui-rec-"));
+  const dir = o.stateDir ?? mkdtempSync(join(tmpdir(), "tui-rec-"));
   const broadcasts: ServerMessage[] = [];
   const pty = {
     fd: 3,
@@ -53,6 +53,8 @@ const setup = (o: Partial<TuiManagerOptions> = {}) => {
     kill: () => {},
   };
   const projects: string[] = [];
+  const spawnPty = vi.fn(() => pty);
+  const makeSource = vi.fn(() => ({ start: () => {}, stop: () => {} }));
   const manager = createTuiManager({
     socket: join(dir, "tmux.sock"),
     configFile: join(dir, "tmux.conf"),
@@ -63,9 +65,9 @@ const setup = (o: Partial<TuiManagerOptions> = {}) => {
     claudeBin: () => process.execPath,
     run: tmux().run,
     broadcast: (m) => broadcasts.push(m),
-    spawnPty: vi.fn(() => pty) as never,
+    spawnPty: spawnPty as never,
     writeMaster: () => 0,
-    makeSource: () => ({ start: () => {}, stop: () => {} }) as never,
+    makeSource: makeSource as never,
     addProject: (cwd) => projects.push(cwd),
     now: () => 100 * SEVEN_DAYS,
     ...o,
@@ -74,7 +76,7 @@ const setup = (o: Partial<TuiManagerOptions> = {}) => {
   const rows = (): TuiMeta[] => JSON.parse(readFileSync(registry, "utf8")).sessions;
   /** Seeds the registry as a previous daemon run left it. */
   const seed = (sessions: TuiMeta[]) => writeFileSync(registry, JSON.stringify({ version: 1, sessions }), { mode: 0o600 });
-  return { manager, dir, broadcasts, pty, projects, registry, rows, seed };
+  return { manager, dir, broadcasts, pty, projects, registry, rows, seed, spawnPty, makeSource };
 };
 
 const meta = (o: Partial<TuiMeta> = {}): TuiMeta => ({ sessionId: ID, claudeSessionId: CLAUDE, name: "demo", cwd: ROOT, createdAt: 1_000, state: "running", ...o });
@@ -188,24 +190,162 @@ describe("start() reconcile", () => {
     expect(s.manager.list().map((r) => r.id)).toEqual([OTHER]);
   });
 
-  it("a session created while reconcile is probing is not lost (the save rewrites the live records)", async () => {
-    // A slow probe: the create lands while list-sessions is in flight.
+  it("a create during the probe survives a probe that lists it: no replaced record, no second runtime", async () => {
+    // The strong race: list-sessions is in flight when the create registers its record. The probe DOES list the new
+    // name, so the reconcile classifies it as an orphan; it must not adopt/replace/re-wire the live record (one Attach
+    // PTY, one FIFO reader — a doubled pair would fight over the size and split bytes, C4).
     let release: () => void = () => {};
     const gate = new Promise<void>((r) => (release = r));
-    const t = tmux({ sessions: [] });
-    const s = setup({
-      run: async (argv) => {
-        if (argv.includes("list-sessions")) await gate;
-        return t.run(argv);
-      },
-    });
+    let entered: () => void = () => {};
+    const probeStarted = new Promise<void>((r) => (entered = r));
+    let createdName: string | undefined;
+    const run: TmuxRunner = async (argv) => {
+      if (argv[1] === "-V") return { status: 0, stdout: "tmux 3.4\n", stderr: "" };
+      if (argv.includes("new-session")) {
+        createdName = argv[argv.indexOf("-s") + 1];
+        return { status: 0, stdout: "", stderr: "" };
+      }
+      if (argv.includes("list-sessions")) {
+        entered();
+        await gate;
+        return { status: 0, stdout: `${createdName}\n`, stderr: "" };
+      }
+      if (argv.includes("capture-pane")) return { status: 0, stdout: "SCREEN", stderr: "" };
+      return { status: 0, stdout: "", stderr: "" };
+    };
+    const s = setup({ run });
     const started = s.manager.start();
+    await probeStarted;
     const created = await s.manager.create({ cwd: ROOT, name: "during" });
     const id = (created as { session: { id: string } }).session.id;
     release();
     await started;
     expect(s.manager.list().map((r) => r.id)).toEqual([id]);
-    expect(s.rows().map((r) => r.sessionId)).toEqual([id]);
-    expect(s.rows()[0]!.state).toBe("running");
+    expect(s.manager.list()[0]!.state).toBe("running");
+    expect(s.rows()).toEqual([expect.objectContaining({ sessionId: id, state: "running" })]);
+    // The create's own runtime is the only one: no second spawn, no second FIFO reader.
+    expect(s.spawnPty).toHaveBeenCalledTimes(1);
+    expect(s.makeSource).toHaveBeenCalledTimes(1);
+  });
+
+  it("a create committed before the rows are read and listed by the probe keeps its one runtime", async () => {
+    // The full M1-review reproduction: entries include the created row (restore must not replace its runtime) AND the
+    // probe lists its name (the live plan must not rebuild a second Attach PTY/FIFO reader).
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    let entered: () => void = () => {};
+    const missingStarted = new Promise<void>((r) => (entered = r));
+    let blocked = false;
+    let createdName: string | undefined;
+    const run: TmuxRunner = async (argv) => {
+      if (argv[1] === "-V") {
+        if (!blocked) {
+          blocked = true;
+          entered();
+          await gate;
+        }
+        return { status: 0, stdout: "tmux 3.4\n", stderr: "" };
+      }
+      if (argv.includes("new-session")) {
+        createdName = argv[argv.indexOf("-s") + 1];
+        return { status: 0, stdout: "", stderr: "" };
+      }
+      if (argv.includes("list-sessions")) return { status: 0, stdout: `${createdName}\n`, stderr: "" };
+      if (argv.includes("capture-pane")) return { status: 0, stdout: "SCREEN", stderr: "" };
+      if (argv.includes("display-message")) return { status: 0, stdout: `0  ${ROOT} claude`, stderr: "" };
+      return { status: 0, stdout: "", stderr: "" };
+    };
+    const s = setup({ run });
+    const started = s.manager.start();
+    await missingStarted;
+    const created = await s.manager.create({ cwd: ROOT, name: "during" });
+    const id = (created as { session: { id: string } }).session.id;
+    release();
+    await started;
+    expect(s.manager.list()).toEqual([expect.objectContaining({ id, state: "running" })]);
+    expect(s.rows()).toEqual([expect.objectContaining({ sessionId: id, state: "running" })]);
+    expect(s.spawnPty).toHaveBeenCalledTimes(1);
+    expect(s.makeSource).toHaveBeenCalledTimes(1);
+  });
+
+  it("a create committed before the rows are read and missing from the probe is not marked exited", async () => {    // The other half: the daemon blocks on tmux -V; the create completes and commits; the reconcile then reads the row
+    // (must not replace the runtime) and its probe sees no such name (must not mark the live session exited).
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    let entered: () => void = () => {};
+    const missingStarted = new Promise<void>((r) => (entered = r));
+    let blocked = false;
+    const run: TmuxRunner = async (argv) => {
+      if (argv[1] === "-V") {
+        if (!blocked) {
+          blocked = true;
+          entered();
+          await gate;
+        }
+        return { status: 0, stdout: "tmux 3.4\n", stderr: "" };
+      }
+      if (argv.includes("list-sessions")) return { status: 0, stdout: "", stderr: "" }; // the probe misses the new name
+      if (argv.includes("capture-pane")) return { status: 0, stdout: "SCREEN", stderr: "" };
+      return { status: 0, stdout: "", stderr: "" };
+    };
+    const s = setup({ run });
+    const started = s.manager.start();
+    await missingStarted;
+    const created = await s.manager.create({ cwd: ROOT, name: "during" });
+    const id = (created as { session: { id: string } }).session.id;
+    release();
+    await started;
+    expect(s.manager.list().map((r) => r.id)).toEqual([id]);
+    expect(s.manager.list()[0]!.state).toBe("running");
+    expect(s.rows()).toEqual([expect.objectContaining({ sessionId: id, state: "running" })]);
+    expect(s.spawnPty).toHaveBeenCalledTimes(1);
+    expect(s.makeSource).toHaveBeenCalledTimes(1);
+  });
+
+  it("a persisted exited row keeps its exitedAt (the 7-day prune still measures the real exit)", async () => {
+    const oldExit = 100 * SEVEN_DAYS - 6 * 24 * 60 * 60 * 1000;
+    const t = tmux({ sessions: [], listFails: "no server running on /x\n" });
+    const s = setup({ run: t.run });
+    s.seed([meta({ createdAt: oldExit - 1_000, state: "exited", exitedAt: oldExit, exitCode: 1 })]);
+    await s.manager.start();
+    expect(s.rows()[0]).toMatchObject({ state: "exited", exitedAt: oldExit, exitCode: 1 });
+    s.manager.close();
+    // Two days later the same row is 8 days past its exit: it is pruned, because the first reconcile did not reset
+    // exitedAt to today (the regression: every daemon restart kept it under 7 days forever).
+    const clock = { at: 100 * SEVEN_DAYS + 2 * 24 * 60 * 60 * 1000 };
+    const later = setup({ stateDir: s.dir, run: tmux({ sessions: [] }).run, now: () => clock.at });
+    await later.manager.start();
+    expect(later.rows()).toEqual([]);
+  });
+
+  it("nothing to reconcile: no registry save and no sessions.changed", async () => {
+    const s = setup({ run: tmux({ sessions: [] }).run });
+    await s.manager.start();
+    expect(s.broadcasts.filter((m) => m.type === "sessions.changed")).toEqual([]);
+    expect(existsSync(s.registry)).toBe(false);
+  });
+
+  it("a reconcile in flight when close() runs cannot save an empty registry", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    let entered: () => void = () => {};
+    const probeStarted = new Promise<void>((r) => (entered = r));
+    const run: TmuxRunner = async (argv) => {
+      if (argv[1] === "-V") return { status: 0, stdout: "tmux 3.4\n", stderr: "" };
+      if (argv.includes("list-sessions")) {
+        entered();
+        await gate;
+        return { status: 0, stdout: `${tmuxNameOf(ID)}\n`, stderr: "" };
+      }
+      return { status: 0, stdout: "0  " + ROOT + " claude\n", stderr: "" };
+    };
+    const s = setup({ run });
+    s.seed([meta()]);
+    const started = s.manager.start();
+    await probeStarted;
+    s.manager.close(); // saves the restored row, clears records
+    release();
+    await started;
+    expect(s.rows()).toEqual([meta()]); // the in-flight live apply must not rewrite it as empty
   });
 });

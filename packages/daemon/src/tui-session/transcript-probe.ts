@@ -52,9 +52,15 @@ export async function newestFor(projectsDir: string, cwd: string, { floorMs }: {
 /** The newest transcript of `cwd` a live CLI holds: the conversation the pane is really in (the /clear drift; holder files
  *  are the CLI's `sessions/<pid>.json`). Among several held, the `newer` order picks one; none → undefined. */
 export async function newestHeldFor(projectsDir: string, claudeDir: string, cwd: string, floorMs?: number): Promise<string | undefined> {
-  for (const c of await candidatesFor(projectsDir, cwd, floorMs)) if (cliHolders(claudeDir, c.id).length > 0) return c.id;
+  for (const c of await candidatesFor(projectsDir, cwd, floorMs)) if (hasTuiHolder(claudeDir, c.id)) return c.id;
   return undefined;
 }
+
+/** Whether a live TUI CLI (not an SDK-spawned one) holds `id`: an SDK session in the same folder must never be mistaken
+ *  for this pane's conversation (its holder file says `entrypoint: "sdk-ts"`). */
+export const hasTuiHolder = (claudeDir: string, id: string): boolean => cliHolders(claudeDir, id).some((h) => !h.sdk);
+/** Whether any live CLI (TUI or SDK) holds `id`; at restart a held transcript belongs to another process, not this pane. */
+export const hasAnyHolder = (claudeDir: string, id: string): boolean => cliHolders(claudeDir, id).length > 0;
 
 /** A restart's resume target: the newest transcript within the floor, else the stored id only if its file exists, else a
  *  fresh id. No holders: a restart follows `/exit`, so no CLI holds anything (plan Q4: a cliHolders-free selection). */
@@ -67,11 +73,22 @@ export async function resumeTarget(o: {
   fresh: boolean;
   /** The session's creation time: the transcript floor is this minus 60 s (plan Q5). */
   createdAt: number;
+  /** Whether another live CLI holds that conversation; such a transcript is not this pane's (a sibling SDK session). */
+  held?: (claudeSessionId: string) => Promise<boolean>;
   newId?: () => string;
 }): Promise<ResumeTarget> {
   const newId = o.newId ?? randomUUID;
   if (o.fresh) return { claudeSessionId: newId(), resumed: false, reason: "fresh" };
-  const newest = (await candidatesFor(o.projectsDir, o.cwd, o.createdAt - 60_000))[0]?.id;
+  const candidates = await candidatesFor(o.projectsDir, o.cwd, o.createdAt - 60_000);
+  let newest: string | undefined = candidates[0]?.id;
+  if (o.held) {
+    // A transcript another live CLI holds (e.g. an SDK session that just wrote in this folder) is not ours: skip it.
+    newest = undefined;
+    for (const c of candidates) if (!(await o.held(c.id))) {
+      newest = c.id;
+      break;
+    }
+  }
   if (newest) return { claudeSessionId: newest, resumed: true, reason: "newest" };
   if (o.stored && existsSync(transcriptFile(o.projectsDir, o.cwd, o.stored))) return { claudeSessionId: o.stored, resumed: true, reason: "stored" };
   return { claudeSessionId: newId(), resumed: false, reason: o.stored ? "no-file" : "fresh" };
@@ -82,7 +99,10 @@ export async function resumeTarget(o: {
 export type TranscriptProbe = {
   newestFor(cwd: string, floorMs?: number): Promise<string | undefined>;
   newestHeldFor(cwd: string, floorMs?: number): Promise<string | undefined>;
+  /** A live TUI CLI holds it (drift). */
   heldBy(cwd: string, claudeSessionId: string): Promise<boolean>;
+  /** Any live CLI (TUI or SDK) holds it (restart: not this pane's target). */
+  heldByAny(cwd: string, claudeSessionId: string): Promise<boolean>;
 };
 
 /** The default probe: `~/.claude/projects` for the transcripts, `~/.claude/sessions/<pid>.json` for the live CLI holders. */
@@ -91,6 +111,7 @@ export function createTranscriptProbe({ projectsDir, claudeDir }: { projectsDir:
     newestFor: (cwd, floorMs) => newestFor(projectsDir, cwd, { floorMs }),
     newestHeldFor: (cwd, floorMs) => newestHeldFor(projectsDir, claudeDir, cwd, floorMs),
     // `cwd` is unused: a holder file names only the Claude Session ID; the folder is the session's own.
-    heldBy: async (_cwd, id) => cliHolders(claudeDir, id).length > 0,
+    heldBy: async (_cwd, id) => hasTuiHolder(claudeDir, id),
+    heldByAny: async (_cwd, id) => hasAnyHolder(claudeDir, id),
   };
 }
