@@ -39,13 +39,28 @@ afterAll(async () => {
 type Reply = { status: number; headers: Record<string, string | string[] | undefined>; text: string };
 const request = (path: string, o: { method?: string; headers?: Record<string, string>; body?: string | Buffer; chunks?: Buffer[] } = {}) =>
   new Promise<Reply>((resolve, reject) => {
+    let answered = false;
+    let settled = false;
+    const finish = (status: number, headers: Reply["headers"], text: string) => {
+      if (settled) return;
+      settled = true;
+      resolve({ status, headers, text });
+    };
     const req = httpRequest({ host: "127.0.0.1", port, path, method: o.method ?? "POST", headers: o.headers }, (res) => {
+      answered = true;
       let text = "";
       res.setEncoding("utf8");
       res.on("data", (d) => (text += d));
-      res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, text }));
+      res.on("end", () => finish(res.statusCode ?? 0, res.headers, text));
+      // The daemon closes the socket after a rejected request; a post-response reset is not the status.
+      res.on("error", () => finish(res.statusCode ?? 0, res.headers, text));
     });
-    req.on("error", reject);
+    req.on("error", (e) => {
+      if (!answered && !settled) {
+        settled = true;
+        reject(e);
+      }
+    });
     if (o.chunks) for (const c of o.chunks) req.write(c);
     else if (o.body !== undefined) req.write(o.body);
     req.end();
@@ -67,6 +82,9 @@ describe("the auth matrix", () => {
     expect((await request(PATH, { headers: { host: "example.com" } })).status).toBe(403);
     expect((await request(PATH, { headers: { origin: "http://evil.example" } })).status).toBe(403);
     expect((await request(PATH, { headers: { "sec-fetch-site": "cross-site" } })).status).toBe(403);
+    // A forwarding proxy (Tailscale serve and friends) can rewrite Host: its headers are refused.
+    expect((await request(PATH, { headers: { "x-forwarded-host": "hub.example" } })).status).toBe(403);
+    expect((await request(PATH, { headers: { forwarded: "host=hub.example;proto=https" } })).status).toBe(403);
     expect(hook).not.toHaveBeenCalled();
   });
 

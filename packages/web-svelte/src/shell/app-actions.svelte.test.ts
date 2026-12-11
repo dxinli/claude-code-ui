@@ -52,6 +52,16 @@ describe("Remove project", () => {
 });
 
 describe("a TUI row's state comes from its hook channel", () => {
+  it("seeds needs_input/idle from the list before the first tui.state frame", async () => {
+    page.unmount();
+    resetFakeDaemon();
+    const tui = { ...item(ID, "Demo"), mode: "tui", live: true, terminalId: `tui:${ID}`, state: "idle", tuiState: "needs_input" } as unknown as SessionListItem;
+    Object.assign(replies, { "session.list": { sessions: [tui], projects: ["/p/demo"] } });
+    page = renderApp();
+    await settle();
+    expect(page.el.querySelector<HTMLElement>('[data-testid="session-item"]')?.dataset.state).toBe("needs_input");
+  });
+
   it("overlays running/needs_input/idle from tui.state, maps exited to closed, and never turns attached into a state", async () => {
     page.unmount();
     resetFakeDaemon();

@@ -975,10 +975,20 @@ export function createDaemon(opts: {
    * Stat-gated: the main chain is rebuilt only after its file changed, from the lines appended since the last read; a run is
    * read again only after its file changed. A transcript not at the expected path (long cwd) is read whole by the SDK.
    */
-  async function readTranscript(id: string, listedCwd: string): Promise<Transcript> {
+  async function readTranscript(id: string, listedCwd: string, o: { keep?: boolean } = {}): Promise<Transcript> {
     const cwd = transcriptCwd(id, listedCwd);
     const cache: Cache = caches.get(id) ?? { tail: new JsonlTail(), runs: new Map() };
-    if (mirrors.has(id)) caches.set(id, cache);
+    // `keep` (the TUI transcript panel) reuses the incremental JsonlTail across reads: a growing transcript parses only
+    // its appended lines, not the whole file on every panel refetch.
+    if (mirrors.has(id) || o.keep) caches.set(id, cache);
+    if (o.keep && caches.size > 32) {
+      for (const key of caches.keys()) {
+        if (key !== id && !mirrors.has(key)) {
+          caches.delete(key);
+          break;
+        }
+      }
+    }
     const file = transcriptFile(projectsDir, cwd, id);
     // Taken before the read: a write during it changes the stamp, so the next read takes it.
     const stamp = await fileStamp(file);
@@ -2541,7 +2551,7 @@ export function createDaemon(opts: {
         return a && typeof a === "object" ? `http://127.0.0.1:${a.port}` : undefined;
       },
       // M2: the timeline reader reuses the daemon's incremental transcript read (read-only, C5).
-      mainOf: (ref) => readTranscript(ref.id, ref.cwd).then((t) => t.main),
+      mainOf: (ref) => readTranscript(ref.id, ref.cwd, { keep: true }).then((t) => t.main),
     });
   // The M2 loopback hook endpoint (ADR-0008): per-session token, in-memory state update, no await on the CLI's path.
   handleHook = createHookEndpoint({

@@ -48,8 +48,12 @@ export class TuiTranscript {
     return this.parts.flatMap((p) => (p.type === "user_text" ? p.images : []));
   }
 
+  /** The Claude Session ID of the loaded file (`TuiTranscriptResult.transcriptId`); a `/clear` changes it. */
+  transcriptId = $state<string | undefined>();
+
   reset(sessionId?: string): void {
     this.sessionId = sessionId;
+    this.transcriptId = undefined;
     this.parts = [];
     this.older = undefined;
     this.title = undefined;
@@ -64,25 +68,36 @@ export class TuiTranscript {
     return client.request<TuiTranscriptResult>({ type: "tui.transcript", sessionId, ...(before !== undefined && { before }) } as never);
   }
 
-  /** The newest page; a transcript.changed refetch merges new ids without losing the pages the user already scrolled. */
+  /** The newest page; a transcript.changed refetch merges new ids without losing the pages the user already scrolled.
+   *  A changed `transcriptId` (/clear) or a page that no longer touches what the client holds (the transcript grew past
+   *  the page limit) resets to the newest page: paging back from there recovers the middle, whereas appending a
+   *  non-contiguous page while keeping an old `older` loses it. */
   async load(client: Client, sessionId: string, o: { merge?: boolean } = {}): Promise<void> {
     if (!sessionId) return;
     if (this.sessionId !== sessionId) this.reset(sessionId);
     const seq = ++this.seq;
     this.loading = true;
+    // A refetch supersedes an older-page request in flight; its seq guard drops the response.
+    this.loadingOlder = false;
     this.error = undefined;
     try {
       const page = await this.request(client);
       if (seq !== this.seq) return;
-      if (o.merge) {
+      const idChanged = page.transcriptId !== undefined && this.transcriptId !== undefined && page.transcriptId !== this.transcriptId;
+      const held = new Set(this.parts.map((p) => p.id));
+      const overlaps = page.parts.some((p) => held.has(p.id));
+      const fresh = idChanged || (o.merge === true && this.parts.length > 0 && page.parts.length > 0 && !overlaps);
+      if (fresh || !o.merge || !this.parts.length) {
+        this.parts = page.parts;
+        this.older = page.older;
+        this.title = page.title;
+      } else {
         this.parts = merge(this.parts, page.parts);
         // Keep the oldest id the client already knows: pagination continues from there.
         if (this.older === undefined) this.older = page.older;
-      } else {
-        this.parts = page.parts;
-        this.older = page.older;
+        if (page.title !== undefined) this.title = page.title;
       }
-      if (page.title !== undefined) this.title = page.title;
+      this.transcriptId = page.transcriptId ?? this.transcriptId;
     } catch (e) {
       if (seq !== this.seq) return;
       this.error = (e as Error).message;
@@ -99,6 +114,14 @@ export class TuiTranscript {
     try {
       const page = await this.request(client, this.older);
       if (seq !== this.seq) return;
+      // The conversation changed while paging (/clear): start over from the new file's newest page.
+      if (page.transcriptId !== undefined && this.transcriptId !== undefined && page.transcriptId !== this.transcriptId) {
+        this.parts = page.parts;
+        this.older = page.older;
+        this.title = page.title;
+        this.transcriptId = page.transcriptId;
+        return;
+      }
       this.parts = merge(page.parts, this.parts);
       this.older = page.older;
       if (page.title !== undefined) this.title = page.title;

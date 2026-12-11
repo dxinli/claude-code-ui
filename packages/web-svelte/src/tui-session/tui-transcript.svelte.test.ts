@@ -9,7 +9,7 @@ import { TuiTranscript } from "./tui-transcript.svelte.ts";
 const user = (id: string, text: string, images: string[] = []) => ({ type: "user_text" as const, id, text, images });
 const assistant = (id: string, text: string) => ({ type: "assistant_text" as const, id, text, streaming: false });
 
-const fake = (pages: Record<string, { parts: unknown[]; older?: string; title?: string }>) => {
+const fake = (pages: Record<string, { parts: unknown[]; older?: string; title?: string; transcriptId?: string }>) => {
   const requests: { type: string; sessionId: string; before?: string }[] = [];
   const client = {
     request: vi.fn(async (m: { type: string; sessionId: string; before?: string }) => {
@@ -34,20 +34,71 @@ describe("TuiTranscript", () => {
     expect(store.loading).toBe(false);
   });
 
-  it("merges a transcript.changed refetch without dropping pages the user already has", async () => {
-    const pages: Record<string, { parts: unknown[]; older?: string }> = { newest: { parts: [user("u1", "one")], older: "u1" } };
+  it("merges a transcript.changed refetch that overlaps the held page, without dropping pages the user already has", async () => {
+    const pages: Record<string, { parts: unknown[]; older?: string; transcriptId?: string }> = { newest: { parts: [user("u1", "one")], older: "u1", transcriptId: "A" } };
     const { client } = fake(pages);
     const store = new TuiTranscript();
     await store.load(client, "s1");
-    // The daemon now answers a newer page; the client keeps u1's position and its older marker.
-    pages.newest = { parts: [user("u3", "three"), assistant("a3", "ok")], older: "u3" };
+    expect(store.transcriptId).toBe("A");
+    // The daemon now answers a newer page that still carries u1; the client keeps u1's position and its older marker.
+    pages.newest = { parts: [user("u1", "one"), user("u3", "three"), assistant("a3", "ok")], older: "u1", transcriptId: "A" };
     await store.load(client, "s1", { merge: true });
     expect(store.parts.map((p) => p.id)).toEqual(["u1", "u3", "a3"]);
     expect(store.older).toBe("u1");
     // Re-emitted parts replace in place (same id, newer value).
-    pages.newest = { parts: [{ ...user("u1", "one edited") }], older: "u1" };
+    pages.newest = { parts: [{ ...user("u1", "one edited") }], older: "u1", transcriptId: "A" };
     await store.load(client, "s1", { merge: true });
     expect(store.parts[0]).toMatchObject({ id: "u1", text: "one edited" });
+  });
+
+  it("resets to the head when the file grew past the page limit (no non-contiguous append, paging recovers the middle)", async () => {
+    const pages: Record<string, { parts: unknown[]; older?: string; transcriptId?: string }> = {
+      newest: { parts: [user("p1", "1"), user("p2", "2")], older: "p1", transcriptId: "A" },
+    };
+    const { client } = fake(pages);
+    const store = new TuiTranscript();
+    await store.load(client, "s1");
+    // > one page of new parts arrived: the newest page shares nothing with what the client holds.
+    pages.newest = { parts: [user("p5", "5"), user("p6", "6")], older: "p5", transcriptId: "A" };
+    await store.load(client, "s1", { merge: true });
+    expect(store.parts.map((p) => p.id)).toEqual(["p5", "p6"]);
+    expect(store.older).toBe("p5"); // paging before p5 reaches p1..p4, so the middle is not lost
+  });
+
+  it("switches to the new conversation when transcriptId changes (/clear), instead of merging old and new", async () => {
+    const pages: Record<string, { parts: unknown[]; older?: string; title?: string; transcriptId?: string }> = {
+      newest: { parts: [user("o1", "old question"), assistant("o2", "old answer")], older: "o1", title: "old question", transcriptId: "OLD" },
+    };
+    const { client } = fake(pages);
+    const store = new TuiTranscript();
+    await store.load(client, "s1");
+    pages.newest = { parts: [user("n1", "new question")], title: "new question", transcriptId: "NEW" };
+    await store.load(client, "s1", { merge: true });
+    expect(store.parts.map((p) => p.id)).toEqual(["n1"]);
+    expect(store.older).toBeUndefined();
+    expect(store.title).toBe("new question");
+    expect(store.transcriptId).toBe("NEW");
+  });
+
+  it("clears loadingOlder when a transcript.changed refetch supersedes an older-page request", async () => {
+    const pages: Record<string, { parts: unknown[]; older?: string; transcriptId?: string }> = {
+      newest: { parts: [user("u2", "two")], older: "u2", transcriptId: "A" },
+    };
+    const store = new TuiTranscript();
+    const { client } = fake(pages);
+    await store.load(client, "s1");
+    let release: (v: unknown) => void = () => {};
+    const oldRequest = (client as unknown as { request: (m: { before?: string }) => Promise<unknown> }).request;
+    (client as unknown as { request: (m: { before?: string }) => Promise<unknown> }).request = (m) =>
+      m.before ? new Promise((r) => (release = r)) : oldRequest(m);
+    const paging = store.olderPage(client);
+    expect(store.loadingOlder).toBe(true);
+    pages.newest = { parts: [user("u2", "two")], older: "u2", transcriptId: "A" };
+    await store.load(client, "s1", { merge: true });
+    expect(store.loadingOlder).toBe(false);
+    release({ parts: [], transcriptId: "A" });
+    await paging;
+    expect(store.loadingOlder).toBe(false);
   });
 
   it("prepends an older page and moves the marker; the start has no older", async () => {

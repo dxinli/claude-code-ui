@@ -104,6 +104,10 @@ export function reduce(prev: HookLiveState, ev: TuiHookEvent, ctx: ReduceContext
 
     case "PostToolUse":
     case "PostToolUseFailure": {
+      // A background/subagent PostToolUse for another tool must not close this session's card. The hook summary is built
+      // from the same tool input as the card, so a differing summary is a different call (parallel calls of one tool).
+      const card = prev.card;
+      if (card && ev.toolName !== undefined && (card.tool !== ev.toolName || (ev.summary !== undefined && card.summary !== ev.summary))) return { next: prev, effect: {}, changed: false };
       const closed = closeCard(prev, "allow");
       const activity = `${ev.summary ?? ev.toolName ?? "tool"} ${ev.kind === "PostToolUse" ? "done" : "failed"}`;
       const next: HookLiveState = { ...closed.next, live: "running", activity };

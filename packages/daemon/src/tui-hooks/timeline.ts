@@ -57,7 +57,8 @@ const dedupe = (parts: Part[]): Part[] => {
   return out;
 };
 
-/** The first non-empty human prompt: first line, whitespace-collapsed, capped. */
+/** The first non-empty human prompt: first line, whitespace-collapsed, capped. Only the TITLE skips injected system blocks
+ *  and slash commands; the panel still shows those user_text parts (a command echo is part of the history). */
 function titleOf(parts: Part[]): string | undefined {
   for (const part of parts) {
     if (part.type !== "user_text") continue;
@@ -68,13 +69,6 @@ function titleOf(parts: Part[]): string | undefined {
   }
   return undefined;
 }
-
-/** A human turn, not an injected system block or a slash command; images count even with no text. */
-const isPrompt = (part: Part) => {
-  if (part.type !== "user_text") return true;
-  const text = part.text.trim();
-  return part.images.length > 0 || (!!text && !NOT_PROMPT.test(text));
-};
 
 /** A data URL's media type and decoded byte count, or undefined when it is not one. */
 const dataUrl = (src: string) => {
@@ -123,10 +117,12 @@ export function createTimelineReader({ mainOf }: TimelineReaderOptions): Timelin
       return hit;
     }
     let main: readonly unknown[] = [];
+    let failed = false;
     try {
       main = await mainOf(ref);
     } catch {
-      // A read failure is an empty page; the UI shows "transcript unavailable".
+      // A read failure is an empty page; the UI shows "transcript unavailable". Not cached: the next request retries.
+      failed = true;
     }
     const adapter = createAdapter();
     const converted: Part[] = [];
@@ -137,7 +133,8 @@ export function createTimelineReader({ mainOf }: TimelineReaderOptions): Timelin
         // One unparsable message does not lose the rest of the transcript.
       }
     }
-    const parts = dedupe(converted).filter(isPrompt);
+    const parts = dedupe(converted);
+    if (failed) return { stamp: "", parts: [] };
     const title = titleOf(parts);
     const entry: CacheEntry = { stamp, parts, ...(title !== undefined ? { title } : {}) };
     cache.set(ref.file, entry);
@@ -158,9 +155,9 @@ export function createTimelineReader({ mainOf }: TimelineReaderOptions): Timelin
     }
     const start = Math.max(0, end - limit);
     const sliced = parts.slice(start, end);
-    if (!sliced.length) return { parts: [], ...(title !== undefined ? { title } : {}) };
+    if (!sliced.length) return { parts: [], transcriptId: ref.id, ...(title !== undefined ? { title } : {}) };
     const older = start > 0 ? sliced[0]!.id : undefined;
-    return { parts: trimPage(sliced), ...(older !== undefined && { older }), ...(title !== undefined ? { title } : {}) };
+    return { parts: trimPage(sliced), transcriptId: ref.id, ...(older !== undefined && { older }), ...(title !== undefined ? { title } : {}) };
   };
 
   return {

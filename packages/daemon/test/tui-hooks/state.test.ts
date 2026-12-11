@@ -99,6 +99,20 @@ describe("PermissionRequest and the card", () => {
     expect(failed.next.activity).toBe("Bash: x failed");
   });
 
+  it("a PostToolUse of another tool (or another call of the same tool) leaves the open card alone", () => {
+    const open = run(initialHookState(), ev("PermissionRequest", { toolName: "Bash", summary: "Bash: touch /tmp/x" })).next;
+    const other = run(open, ev("PostToolUse", { toolName: "Read", summary: "Read: /repo/a.ts" }));
+    expect(other.next).toBe(open);
+    expect(other.changed).toBe(false);
+    expect(other.effect.resolveCard).toBeUndefined();
+    // A parallel Bash call with a different input is not the card's call either.
+    const parallel = run(open, ev("PostToolUse", { toolName: "Bash", summary: "Bash: echo other" }));
+    expect(parallel.next).toBe(open);
+    // The card's own call still resolves it.
+    const mine = run(open, ev("PostToolUse", { toolName: "Bash", summary: "Bash: touch /tmp/x" }));
+    expect(mine.effect.resolveCard).toEqual({ cardId: "card-1", decision: "allow" });
+  });
+
   it("the 5 s TTL closes the card as timeout but keeps needs_input (the TUI dialog may still be open)", () => {
     const open = run(initialHookState(), ev("PermissionRequest", { toolName: "Bash", summary: "Bash: x" })).next;
     const expired = expireCard(open);
@@ -125,9 +139,9 @@ describe("Stop, SubagentStop and SessionEnd", () => {
     expect(next.activity).toBe("subagent done");
   });
 
-  it("SessionEnd reason clear/resume does not exit or change the state", () => {
+  it("SessionEnd reason clear/resume does not exit or change the state; a missing/unknown reason is not an exit either", () => {
     const prev = run(initialHookState(), ev("PreToolUse", { summary: "Bash: x" })).next;
-    for (const reason of ["clear", "resume"]) {
+    for (const reason of ["clear", "resume", undefined, "future"]) {
       const r = run(prev, ev("SessionEnd", { reason }));
       expect(r.effect.exited).toBeUndefined();
       expect(r.next).toBe(prev);
