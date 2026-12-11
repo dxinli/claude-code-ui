@@ -76,6 +76,15 @@ const fake = () => {
       if (sessionId !== "tui-session-1") return { code: "session_not_found", message: `no TUI session ${sessionId}` };
       return { session: { ...row, state: "running" } as unknown as SessionListItem };
     },
+    rename: (sessionId, name) => {
+      calls.push(`rename:${sessionId}:${name}`);
+      if (sessionId !== "tui-session-1") return { code: "session_not_found", message: `no TUI session ${sessionId}` };
+      if (!name.trim()) return { code: "bad_name", message: "name must be 1 to 200 characters" };
+    },
+    delete: async (sessionId) => {
+      calls.push(`delete:${sessionId}`);
+      if (sessionId !== "tui-session-1") return { code: "session_not_found", message: `no TUI session ${sessionId}` };
+    },
     close: () => calls.push("close"),
     closeProcess: () => calls.push("closeProcess"),
     onFifoChunk: () => {},
@@ -158,6 +167,21 @@ describe("TUI frames over a real socket (fake manager)", () => {
     expect(fresh.find((m) => m.type === "reply")).toBeTruthy();
     expect(f.calls).toContain("restart:tui-session-1:fresh");
     const gone = await ask(ws, { type: "tui.restart", sessionId: "nope" });
+    expect(gone.find((m) => m.type === "error")).toMatchObject({ code: "session_not_found" });
+    ws.close();
+  });
+
+  it("tui.rename and tui.delete answer over the wire (M3)", async () => {
+    const ws = await open();
+    const renamed = await ask(ws, { type: "tui.rename", sessionId: "tui-session-1", name: "Notes" });
+    expect(renamed.find((m) => m.type === "reply")).toBeTruthy();
+    expect(f.calls).toContain("rename:tui-session-1:Notes");
+    const bad = await ask(ws, { type: "tui.rename", sessionId: "tui-session-1", name: "  " });
+    expect(bad.find((m) => m.type === "error")).toMatchObject({ code: "bad_name" });
+    const deleted = await ask(ws, { type: "tui.delete", sessionId: "tui-session-1" });
+    expect(deleted.find((m) => m.type === "reply")).toBeTruthy();
+    expect(f.calls).toContain("delete:tui-session-1");
+    const gone = await ask(ws, { type: "tui.delete", sessionId: "nope" });
     expect(gone.find((m) => m.type === "error")).toMatchObject({ code: "session_not_found" });
     ws.close();
   });

@@ -438,6 +438,15 @@ export type ClientMessage = { reqId: string; side?: string } & (
    * re-attaches on the `tui.state` running frame. Errors: `session_not_found`, `not_exited` (it is running),
    * `tmux_missing`, `claude_missing`, `cwd_not_allowed` (the cwd is gone), `tmux_failed`. Reply TuiRestartResult. */
   | { type: "tui.restart"; sessionId: string; fresh?: boolean }
+  /** Renames a TUI Session (R1/R13/R15): `name` is 1..200 characters of a user title, which wins over any title later derived
+   * from the Transcript (adoption never overrides a user title, not even after a `/clear`). Persisted in the registry.
+   * Errors: `session_not_found`, `bad_name` (empty or over 200 characters). Reply `{}`. Broadcasts `sessions.changed`. */
+  | { type: "tui.rename"; sessionId: string; name: string }
+  /** Deletes a TUI Session for good (R15): kills its tmux session even while running, then removes its record, its settings
+   * file and its FIFO. The Claude Code Transcript is never touched (C5: read-only). Attached tabs are detached (the tmux
+   * session is gone). Errors: `session_not_found`, `delete_failed` (the tmux kill failed; the record stays). Reply `{}`.
+   * Broadcasts `sessions.changed` with `deleted`. */
+  | { type: "tui.delete"; sessionId: string }
   /** The read-only Transcript of a TUI Session (DESIGN §9): the newest page, or the page before `before` (the oldest part
    *  id the client holds). `limit` defaults TUI_TRANSCRIPT_PARTS, clamps to 1..TUI_TRANSCRIPT_PARTS_MAX. The reply is
    *  TuiTranscriptResult; the transcript file is only read (C5). Errors: `session_not_found`, `bad_request` (a bad

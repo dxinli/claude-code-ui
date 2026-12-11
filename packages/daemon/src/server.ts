@@ -2542,7 +2542,8 @@ export function createDaemon(opts: {
       projectsDir,
       claudeDir,
       allowed,
-      claudeBin: () => opts.claudeBin ?? claudeBin(),
+      // `CLAUDE_UI_CLAUDE_BIN` is the operator's override (config.ts uses it for the SDK path): a TUI pane runs the same binary.
+      claudeBin: () => opts.claudeBin ?? process.env.CLAUDE_UI_CLAUDE_BIN ?? claudeBin(),
       broadcast,
       addProject,
       // M2: the loopback base URL is known only after listen; settings are (re)written then by hooksReady().

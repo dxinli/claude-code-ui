@@ -11,6 +11,13 @@ describe("TUI wire surface (DESIGN section 4.2, ADR-0007)", () => {
     expect(MAX_TERMINAL_INPUT_BYTES).toBe(64 * 1024);
   });
 
+  it("carries tui.rename / tui.delete in the client union (reply `{}`)", () => {
+    const rename: ClientMessage = { reqId: "4", type: "tui.rename", sessionId: "s", name: "Notes" };
+    const remove: ClientMessage = { reqId: "5", type: "tui.delete", sessionId: "s" };
+    expect([rename.type, remove.type]).toEqual(["tui.rename", "tui.delete"]);
+    expect(rename.name).toBe("Notes");
+  });
+
   it("carries tui.create / tui.attach / tui.detach and the TUI server messages in the unions", () => {
     const client: ClientMessage = { reqId: "1", type: "tui.create", name: "n", cwd: "/p", resume: "new" };
     expect(client.type).toBe("tui.create");
