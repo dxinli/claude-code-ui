@@ -994,5 +994,18 @@ export default {
   "tui.restart": "Khởi động lại",
   "tui.restartFresh": "Cuộc trò chuyện mới",
   "tui.restarting": "Đang khởi động lại…",
+  // tui-session (M2): the semantic side channel (Transcript + Hooks)
+  "tui.transcript": "Bản ghi",
+  "tui.transcript.unavailable": "Không có bản ghi; terminal không bị ảnh hưởng.",
+  "tui.transcript.loading": "Đang tải bản ghi…",
+  "tui.transcript.loadOlder": "Tải phần cũ hơn",
+  "tui.transcript.images": "Hình ảnh",
+  "tui.activityUnavailable": "Không có hoạt động",
+  "tui.permission.title": "Yêu cầu quyền",
+  "tui.permission.answerInTerminal": "Trả lời trong terminal",
+  "tui.state.running": "Đang chạy",
+  "tui.state.needs_input": "Cần nhập",
+  "tui.state.idle": "Nhàn rỗi",
+  "tui.state.exited": "Đã thoát",
 } satisfies Partial<Messages>;
 

@@ -1,5 +1,5 @@
 // Connection slice: the socket, the session list, the settings projection, the follows (App.tsx 359-410, 432-436, 448-449, 459, 536-569, 587-610, 625-645, 862-998, 1053-1071, 1146-1161, 1557, 1618-1740, 2091-2101, 2231-2242).
-import { ALL_CAPABILITIES, DEFAULT_ENGINE, LOCAL_SIDE, engineCapabilities, type ListResult, type ModelsResult, type SessionInfo, type SessionListItem, type SettingsResult, type SubscribeResult, type UpdateCheckResult, type FsReadResult, type FsMediaResult, type PlanUsage, type RecentProject, type Worktree, type Engine, type PermissionMode } from "@claude-ui/protocol";
+import { ALL_CAPABILITIES, DEFAULT_ENGINE, LOCAL_SIDE, engineCapabilities, type ListResult, type ModelsResult, type PermissionCard, type SessionInfo, type SessionListItem, type SettingsResult, type SubscribeResult, type UpdateCheckResult, type FsReadResult, type FsMediaResult, type PlanUsage, type RecentProject, type Worktree, type Engine, type PermissionMode } from "@claude-ui/protocol";
 import { clearDrafts } from "@web/drafts.ts";
 import { clearSaved } from "@web/editor-persist.ts";
 import { forgetArtifactSelection } from "@web/artifact-selection.ts";
@@ -52,7 +52,11 @@ export function createConn(app: App): ConnSlice {
   let ssh = $state.raw<ListResult["ssh"]>();
   /** TUI Session state per session id (fed by the tui.state broadcasts; SDK sessions never appear here).
    * Not $state.raw: the onTui handler writes this map in place, so it must be a deep proxy (M0 reads it). */
-  let tuiStates = $state<Record<string, { state: "running" | "needs_input" | "idle" | "exited"; attached?: boolean; activity?: string }>>({});
+  let tuiStates = $state<Record<string, { state: "running" | "needs_input" | "idle" | "exited"; attached?: boolean; activity?: string; hooks?: "ok" | "degraded" | "unknown" }>>({});
+  /** The one display-only permission card per TUI Session (M2): never answered from the web. */
+  let tuiCards = $state<Record<string, PermissionCard>>({});
+  /** A bump per transcript.changed frame: the TUI transcript panel refetches on it (the file is the store). */
+  let transcriptTicks = $state<Record<string, number>>({});
   let cwdSides = $state.raw<Record<string, string>>({});
   let origins = $state.raw<Record<string, string>>({});
   let worktrees = $state.raw<Record<string, Worktree[]>>({});
@@ -254,6 +258,15 @@ export function createConn(app: App): ConnSlice {
       const { [sessionId]: _gone, ...rest } = tuiStates;
       tuiStates = rest;
     }
+    // The display-only card and the transcript refetch ticks go with the row too.
+    if (tuiCards[sessionId]) {
+      const { [sessionId]: _card, ...rest } = tuiCards;
+      tuiCards = rest;
+    }
+    if (transcriptTicks[sessionId] !== undefined) {
+      const { [sessionId]: _tick, ...rest } = transcriptTicks;
+      transcriptTicks = rest;
+    }
     // Gone from the daemon: nothing of it stays in the view cache.
     app.cache.remove(sessionId);
     // An Aside deleted elsewhere (another tab closed it): its popup goes.
@@ -334,9 +347,22 @@ export function createConn(app: App): ConnSlice {
         }
       },
       onStatus: (s) => (status = s),
-      // TUI Session broadcasts (ticket #4 wire surface): state only for now; M0's TUI pane reads tuiStates.
+      // TUI Session broadcasts (ticket #4 wire surface): state, the display-only card, transcript changes.
       onTui: (m) => {
-        if (m.type === "tui.state") tuiStates[m.sessionId] = { state: m.state, attached: m.attached, activity: m.activity };
+        if (m.type === "tui.state") {
+          tuiStates[m.sessionId] = { state: m.state, attached: m.attached, activity: m.activity, hooks: m.hooks };
+          // needs_input -> exited closes the card even if its resolved frame raced or was lost.
+          if (m.state === "exited" && tuiCards[m.sessionId]) {
+            const { [m.sessionId]: _closed, ...rest } = tuiCards;
+            tuiCards = rest;
+          }
+        } else if (m.type === "permission") tuiCards[m.sessionId] = m.card;
+        else if (m.type === "permission.resolved") {
+          if (tuiCards[m.sessionId]?.cardId === m.cardId) {
+            const { [m.sessionId]: _resolved, ...rest } = tuiCards;
+            tuiCards = rest;
+          }
+        } else if (m.type === "transcript.changed") transcriptTicks[m.sessionId] = (transcriptTicks[m.sessionId] ?? 0) + 1;
       },
     });
     client = c;
@@ -390,6 +416,12 @@ export function createConn(app: App): ConnSlice {
     },
     get tuiStates() {
       return tuiStates;
+    },
+    get tuiCards() {
+      return tuiCards;
+    },
+    get transcriptTicks() {
+      return transcriptTicks;
     },
     get infos() {
       return infos;

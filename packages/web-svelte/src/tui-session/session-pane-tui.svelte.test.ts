@@ -93,12 +93,13 @@ const session: SessionInfo = {
   permissionModes: [],
 };
 
-/** Fake client: records requests, answers tui.attach, drives the terminal.output listener. */
-const fakeClient = () => {
+/** Fake client: records requests, answers tui.attach and tui.transcript, drives the terminal.output listener. */
+const fakeClient = (transcript: { parts: unknown[]; older?: string; title?: string } = { parts: [] }) => {
   const sent: Record<string, unknown>[] = [];
   const listeners = new Set<(m: ServerMessage) => void>();
   const request = vi.fn(async (m: { type: string; sessionId?: string }) => {
     if (m.type === "tui.attach") return { sessionId: m.sessionId, terminalId: `tui:${m.sessionId}`, scrollback: Buffer.from("older\n").toString("base64") };
+    if (m.type === "tui.transcript") return transcript;
     sent.push(m);
     return {};
   });
@@ -117,7 +118,8 @@ const render = (
   client: ReturnType<typeof fakeClient>,
   status: "connected" | "reconnecting" = "connected",
   active = true,
-  tuiState: { state: "running" | "exited"; attached?: boolean } = { state: "running", attached: true },
+  tuiState: { state: "running" | "needs_input" | "idle" | "exited"; attached?: boolean; activity?: string; hooks?: "ok" | "degraded" | "unknown" } = { state: "running", attached: true },
+  extra: { title?: string; card?: { cardId: string; tool: string; summary: string }; transcriptTick?: number } = {},
 ) =>
   act(async () =>
     root.render(SessionPaneTui, {
@@ -128,6 +130,7 @@ const render = (
       tuiState,
       active,
       onCloseTab: () => {},
+      ...extra,
     }),
   );
 /** The decoded bytes of `text`, as xterm.write receives them (a Uint8Array of the raw bytes). */
@@ -288,5 +291,63 @@ describe("restart of an exited TUI Session (DESIGN section 5)", () => {
     await settle();
     expect(el.querySelector("[data-testid=tui-session-error]")?.textContent).toContain("the cwd is gone");
     expect(attaches(c)).toBe(before);
+  });
+});
+
+describe("M2 semantic side channel in the pane", () => {
+  it("shows the row title, the live activity and a degraded hook badge", async () => {
+    await render(fakeClient(), "connected", true, { state: "needs_input", attached: true, activity: "Bash: echo hi", hooks: "degraded" }, { title: "Fix the sidebar" });
+    await flush();
+    expect(el.querySelector("[data-testid=tui-session-name]")?.textContent).toBe("Fix the sidebar");
+    expect(el.querySelector("[data-testid=tui-session-activity]")?.textContent).toBe("Bash: echo hi");
+    expect(el.querySelector("[data-testid=tui-hooks-degraded]")?.textContent).toBeTruthy();
+    expect(el.querySelector("[data-testid=tui-session-state]")?.textContent).toBe("Needs input");
+  });
+
+  it("shows the display-only permission card with no answer buttons, and clears it when the card goes", async () => {
+    const card = { cardId: "c1", tool: "Bash", summary: "Bash: touch /tmp/x" };
+    await render(fakeClient(), "connected", true, { state: "needs_input" }, { card });
+    await flush();
+    const banner = el.querySelector("[data-testid=tui-permission-card]")!;
+    expect(banner.textContent).toContain("Bash: touch /tmp/x");
+    expect(banner.textContent).toContain("Answer in the terminal");
+    expect(banner.querySelectorAll("button")).toHaveLength(0);
+    // The daemon resolved it: no banner.
+    await render(fakeClient(), "connected", true, { state: "running" }, { card: undefined });
+    await flush();
+    expect(el.querySelector("[data-testid=tui-permission-card]")).toBeFalsy();
+  });
+
+  it("toggles the read-only transcript panel; it requests tui.transcript and never sends an SDK subscribe", async () => {
+    const c = fakeClient({ parts: [{ type: "user_text", id: "u1", text: "hello", images: [] }] });
+    await render(c);
+    await flush();
+    expect(el.querySelector("[data-testid=tui-transcript-panel]")).toBeFalsy();
+    el.querySelector<HTMLElement>('[data-testid="tui-transcript-toggle"]')!.click();
+    await settle();
+    expect(el.querySelector("[data-testid=tui-transcript-panel]")).toBeTruthy();
+    expect((c.request as unknown as { mock: { calls: [{ type: string }][] } }).mock.calls.some(([m]) => m.type === "tui.transcript")).toBe(true);
+    expect((c.request as unknown as { mock: { calls: [{ type: string }][] } }).mock.calls.some(([m]) => m.type === "session.subscribe")).toBe(false);
+    // The terminal still takes input behind the panel (the terminal path is untouched, C1/C4).
+    xterm.all[0]!.data!("hi\r");
+    await settle();
+    expect(c.sent()).toContainEqual(expect.objectContaining({ type: "terminal.input", terminalId: "tui:tui-s1", data: "hi\r" }));
+    // The same toggle closes it.
+    el.querySelector<HTMLElement>('[data-testid="tui-transcript-toggle"]')!.click();
+    await settle();
+    expect(el.querySelector("[data-testid=tui-transcript-panel]")).toBeFalsy();
+  });
+
+  it("refetches the transcript on a transcript.changed tick", async () => {
+    const c = fakeClient({ parts: [] });
+    await render(c, "connected", true, { state: "running" }, { transcriptTick: 0 });
+    await flush();
+    el.querySelector<HTMLElement>('[data-testid="tui-transcript-toggle"]')!.click();
+    await settle();
+    const transcripts = () => (c.request as unknown as { mock: { calls: [{ type: string }][] } }).mock.calls.filter(([m]) => m.type === "tui.transcript").length;
+    const before = transcripts();
+    await render(c, "connected", true, { state: "running" }, { transcriptTick: 1 });
+    await settle();
+    expect(transcripts()).toBeGreaterThan(before);
   });
 });
