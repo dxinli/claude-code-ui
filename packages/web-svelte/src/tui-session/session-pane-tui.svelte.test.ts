@@ -351,3 +351,71 @@ describe("M2 semantic side channel in the pane", () => {
     expect(transcripts()).toBeGreaterThan(before);
   });
 });
+
+describe("M3 phone key bar in the pane", () => {
+  const press = (id: string) => el.querySelector<HTMLElement>(`[data-testid="tui-key-${id}"]`)!.click();
+
+  it("sends Esc, Tab and the arrows through the one terminal.input path on the tui: id", async () => {
+    const c = fakeClient();
+    await render(c);
+    await flush();
+    press("esc");
+    press("tab");
+    press("right");
+    await settle();
+    expect(c.sent().filter((m) => m.type === "terminal.input")).toEqual([
+      expect.objectContaining({ terminalId: "tui:tui-s1", data: "\x1b" }),
+      expect.objectContaining({ terminalId: "tui:tui-s1", data: "\t" }),
+      expect.objectContaining({ terminalId: "tui:tui-s1", data: "\x1b[C" }),
+    ]);
+  });
+
+  it("a hidden tab sends nothing: the key bar follows focusedOnly (C4)", async () => {
+    const c = fakeClient();
+    await render(c, "connected", false);
+    await flush();
+    press("esc");
+    press("ctrl-c");
+    await settle();
+    expect(c.sent().filter((m) => m.type === "terminal.input")).toEqual([]);
+  });
+
+  it("Ctrl+C copies a selection and interrupts without one", async () => {
+    const writeText = vi.fn(async () => {});
+    Object.assign(navigator, { clipboard: { writeText, readText: async () => "" } });
+    const c = fakeClient();
+    await render(c);
+    await flush();
+    const t = xterm.all[0]!;
+    press("ctrl-c");
+    await settle();
+    expect(c.sent()).toContainEqual(expect.objectContaining({ type: "terminal.input", data: "\x03" }));
+    t.selection = "picked text";
+    press("ctrl-c");
+    await settle();
+    expect(writeText).toHaveBeenCalledWith("picked text");
+    expect(c.sent().filter((m) => m.type === "terminal.input" && m.data === "\x03")).toHaveLength(1);
+  });
+
+  it("the Ctrl latch turns the next typed letter into its control byte and clears itself", async () => {
+    const c = fakeClient();
+    await render(c);
+    await flush();
+    press("ctrl");
+    await settle();
+    expect(el.querySelector('[data-testid="tui-key-ctrl"]')!.getAttribute("aria-pressed")).toBe("true");
+    xterm.all[0]!.data!("a");
+    await settle();
+    expect(c.sent()).toContainEqual(expect.objectContaining({ type: "terminal.input", data: "\x01" }));
+    // The latch is used: the next letter is ordinary.
+    xterm.all[0]!.data!("b");
+    await settle();
+    expect(c.sent()).toContainEqual(expect.objectContaining({ type: "terminal.input", data: "b" }));
+  });
+
+  it("an exited session has no key bar (Restart replaces it)", async () => {
+    await render(fakeClient(), "connected", true, { state: "exited" });
+    await flush();
+    expect(el.querySelector('[data-testid="tui-mobile-keys"]')).toBeFalsy();
+  });
+});

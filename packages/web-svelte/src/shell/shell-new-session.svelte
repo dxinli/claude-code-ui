@@ -1,8 +1,9 @@
 <script lang="ts">
   // The new-session tab and the starting-session card (App.tsx 4596-4636).
-  import type { AgentsResult, CommandsResult } from "@claude-ui/protocol";
+  import { LOCAL_SIDE, type AgentsResult, type CommandsResult } from "@claude-ui/protocol";
   import { projectOf, worktreeName } from "@web/sessions.ts";
   import { NEW_TAB } from "@web/tabs.ts";
+  import { t } from "@/lib/runes/i18n.svelte";
   import NewSessionTab from "@/composer/new-session-tab.svelte";
   import StartingSession from "@/composer/starting-session.svelte";
   import { useApp } from "./app-context.ts";
@@ -12,6 +13,12 @@
   const uploadDraft = $derived(app.send.uploadDraft);
   const job = $derived(app.actions.worktreeJob);
   const pending = $derived(app.send.optimistic[NEW_TAB]);
+  // R15/C9: a TUI Session runs only on the Hub's own machine (DESIGN §16): Side projects and Side worktrees are disabled
+  // in the pickers with the reason, while the SDK mode keeps them.
+  const hubOnly = $derived(app.send.draft.sessionMode !== "sdk");
+  const sideReason = $derived(t("tui.hubOnlyProject"));
+  const onHub = (cwd: string) => app.conn.sideOf.sideOf(cwd) === LOCAL_SIDE;
+  const projectAllow = $derived((cwd: string) => (hubOnly && !onHub(cwd) ? { ok: false as const, reason: sideReason } : { ok: true as const }));
 </script>
 
 <!-- Mounted while the tab is open: hidden, it keeps its draft; replaced by the created session, it starts empty next time. -->
@@ -30,7 +37,14 @@
     models={app.conn.modelsOf(app.send.draftEngine, app.send.draftProject)}
     modelFooter={app.conn.modelFooterOf(app.send.draftEngine, app.send.draftProject)}
     draft={app.send.draft}
-    onDraft={(d) => app.send.changeDraft(d)}
+    onDraft={(d) => {
+      // A Side project picked before switching to TUI: the TUI starts on the Hub's first project instead.
+      if (d.sessionMode !== "sdk" && app.send.draftProject && !onHub(app.send.draftProject)) {
+        const hub = app.conn.projects.find(onHub);
+        if (hub) app.send.draftCwd = hub;
+      }
+      app.send.changeDraft(d);
+    }}
     modes={app.send.draftModes}
     caps={app.send.engineEntry?.capabilities}
     onOpenOpenCodeSettings={(engine) => app.cmds.openSettingsGroup(engine)}
@@ -49,6 +63,7 @@
     connected={app.conn.connected}
     insert={app.ws.activeId === NEW_TAB ? app.send.insert : undefined}
     onInserted={() => (app.send.insert = undefined)}
+    {projectAllow}
   />
 {/if}
 {#if app.ws.activeId === NEW_TAB && !!pending?.length && app.send.draftProject}

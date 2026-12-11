@@ -68,9 +68,11 @@
     /** Text the panels send to the prompt (a file mention, a quote): GH-430, the panels show on this tab too. */
     insert?: string;
     onInserted?: () => void;
+    /** R15: the project chip's rows this tab may start in, and why not (undefined: all). The TUI mode is Hub-local (DESIGN §16). */
+    projectAllow?: (cwd: string) => { ok: true; reason?: undefined } | { ok: false; reason: string };
   }
 
-  let { projects, worktrees = {}, cwd, onCwd, onNewWorktree, worktreeJob, models, draft, onDraft, modes, caps, onOpenOpenCodeSettings, modelFooter, onOpenProject, onNewProject, onCloneRepo, onOpenPath, onUpload, onSearch, onCommands, onAgents, commandsRev, onStart, onDialog, inputRef = $bindable(null), connected = true, insert, onInserted }: Props = $props();
+  let { projects, worktrees = {}, cwd, onCwd, onNewWorktree, worktreeJob, models, draft, onDraft, modes, caps, onOpenOpenCodeSettings, modelFooter, onOpenProject, onNewProject, onCloneRepo, onOpenPath, onUpload, onSearch, onCommands, onAgents, commandsRev, onStart, onDialog, inputRef = $bindable(null), connected = true, insert, onInserted, projectAllow }: Props = $props();
 
   type ShownError = Error & { shown?: boolean };
   const engine = $derived(draftEngine(draft));
@@ -213,7 +215,11 @@
         </SelectContent>
       </Select>
       {/if}
-      <ProjectPicker {projects} value={project} onChange={onCwd} {onOpenProject} {onNewProject} {onCloneRepo} {trigger} />
+      <ProjectPicker {projects} value={project} onChange={onCwd} {onOpenProject} {onNewProject} {onCloneRepo} {trigger} allow={projectAllow} />
+      {#if projectAllow && cwd && !projectAllow(cwd).ok}
+        <!-- The current project cannot host this session (a TUI Session is Hub-local): said under the chips, not only in the popup. -->
+        <p role="alert" class="w-full text-center text-muted-foreground text-xs" data-testid="project-not-allowed">{projectAllow(cwd).reason}</p>
+      {/if}
       {#if runIn.length > 1 || (onNewWorktree && runIn.length > 0)}
         <span class="inline-flex min-w-0 max-w-full items-center gap-1">
           <span aria-hidden="true" class="select-none text-faint">/</span>
@@ -227,9 +233,11 @@
               <SelectGroup>
                 <SelectLabel>{t("app.main.runSessionIn")}</SelectLabel>
                 {#each runIn as w (w.path)}
-                  <SelectItem value={w.path} title={w.path} class={ROW}>
+                  {@const allowed = projectAllow ? projectAllow(w.path) : ({ ok: true } as const)}
+                  <SelectItem value={w.path} title={allowed.ok ? w.path : allowed.reason} disabled={!allowed.ok} class={ROW} data-testid="worktree-option" data-worktree={w.path}>
                     {#if w.main}<MonitorIcon />{:else}<GitBranchIcon />{/if}
                     <span class="truncate">{w.main ? t("app.main.primaryWorktree") : (w.branch ?? projectName(w.path))}</span>
+                    {#if !allowed.ok}<span class="truncate text-muted-foreground text-xs">{allowed.reason}</span>{/if}
                   </SelectItem>
                 {/each}
               </SelectGroup>
