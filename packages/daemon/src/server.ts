@@ -238,6 +238,20 @@ async function withParallelCalls(file: string | undefined, messages: SessionMess
  * `configPollMs`: pause between the reads that confirm a skill state change.
  * `modelListWaitMs`: how long session.list waits for the model list (default MODEL_LIST_WAIT_MS).
  */
+
+/** Live TUI managers whose Attach PTYs must end at process exit (a signal ends in process.exit; tmux survives, C3). One
+ *  shared hook: a test process creates many daemons, and one listener per manager would trip the 10-listener warning. */
+const tuiManagersAtExit = new Set<TuiManager>();
+let tuiExitHook = false;
+const installTuiExitHook = () => {
+  if (tuiExitHook) return;
+  tuiExitHook = true;
+  process.once("exit", () => {
+    for (const t of tuiManagersAtExit) t.closeProcess?.();
+    tuiManagersAtExit.clear();
+  });
+};
+
 export function createDaemon(opts: {
   /** Hub only: addons and their checkouts (docs/spec.md "Addons"). Unset: addons.* fail addons_unavailable. */
   addonsDir?: string;
@@ -2524,10 +2538,10 @@ export function createDaemon(opts: {
   // A signal ends in process.exit (main.ts): none installs SIGINT/SIGTERM, so the http "close" event does not fire. The
   // Attach PTYs are this daemon's children (they would hold its stdio and end on Ctrl-C); the tmux server is detached
   // and every session survives (C3).
-  const tuiAtExit = () => tui.closeProcess?.();
-  process.once("exit", tuiAtExit);
-  // A graceful close ends this daemon: its exit hook goes (one manager per daemon, many daemons per test process).
-  http.once("close", () => process.off("exit", tuiAtExit));
+  tuiManagersAtExit.add(tui);
+  installTuiExitHook();
+  // A gracefully closed daemon leaves the set (a manager already saved and killed its PTYs in close()).
+  http.once("close", () => tuiManagersAtExit.delete(tui));
 
   /** What the areas (area-*.ts) reach of this daemon. Built once, after every closure it names exists. */
   const ctx: DaemonContext = {
