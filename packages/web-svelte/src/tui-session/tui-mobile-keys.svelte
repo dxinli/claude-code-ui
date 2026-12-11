@@ -30,20 +30,27 @@
 
   /** Ctrl+C: a selection copies (the shell keeps its interrupt for no-selection, as a desktop Ctrl+C does). */
   const ctrlC = () => {
+    // A control byte of its own: the latch is used up either way (it is never carried into a later letter).
+    onCtrl?.(false);
     if (hasSelection?.()) return void copySelection?.();
     onKey("\x03");
+  };
+  /** One bar key: it goes out through the pane's input path, and an armed Ctrl latch is used up (never leaks to a letter). */
+  const hit = (seq: string) => {
+    if (ctrl) onCtrl?.(false);
+    onKey(seq);
   };
 </script>
 
 <!-- Below `md` only: the desktop keyboard has all these keys. The bar scrolls on its own, never the page (Q4). -->
-<div class="flex h-10 shrink-0 items-stretch gap-1 overflow-x-auto border-t bg-background px-2 md:hidden" data-testid="tui-mobile-keys" role="toolbar" aria-label={t("tui.mobileKeys")}>
+<div class="flex h-10 min-w-0 max-w-full shrink-0 items-stretch gap-1 overflow-x-auto border-t bg-background px-2 md:hidden" data-testid="tui-mobile-keys" role="toolbar" aria-label={t("tui.mobileKeys")}>
   {#each KEYS as k (k.id)}
     <button
       type="button"
       class="h-full min-w-11 shrink-0 touch-manipulation rounded px-2 text-xs text-muted-foreground active:bg-secondary hover:bg-secondary"
       data-testid={`tui-key-${k.id}`}
       aria-label={k.label}
-      onclick={() => onKey(k.seq)}>{k.label}</button>
+      onclick={() => hit(k.seq)}>{k.label}</button>
   {/each}
   <button
     type="button"

@@ -370,10 +370,12 @@ describe("M3 phone key bar in the pane", () => {
     ]);
   });
 
-  it("a hidden tab sends nothing: the key bar follows focusedOnly (C4)", async () => {
+  it("a hidden tab sends nothing: neither typed xterm input nor a key-bar key (focusedOnly, C4)", async () => {
     const c = fakeClient();
     await render(c, "connected", false);
     await flush();
+    // The xterm itself (a hardware keyboard) must be refused too, not only the bar.
+    xterm.all[0]!.data!("x");
     press("esc");
     press("ctrl-c");
     await settle();

@@ -31,7 +31,9 @@ const base = (id: string, title: string, extra: Partial<SessionListItem> = {}): 
 }) as SessionListItem
 
 const row = base("11111111-1111-1111-1111-111111111111", "Demo tui");
+/** A hub with one Side project: the picker for a TUI Session must refuse it, the SDK mode keep it. */
 const sdk = { ...base("22222222-2222-2222-2222-222222222222", "Sdk one", { mode: "sdk", transcript: true }) };
+const sideList = { sessions: [row, sdk], projects: ["/p/side", "/p/local"], sides: [{ id: "ssh:dev", label: "SSH dev", state: "ready" }], cwdSides: { "/p/side": "ssh:dev" } };
 
 let page: ReturnType<typeof renderApp>;
 type Req = { type: string; [k: string]: unknown };
@@ -59,6 +61,58 @@ beforeEach(() => {
 afterEach(() => {
   page.unmount();
   location.hash = "";
+});
+
+describe("session mode and the Hub-local gate (R15, review MUST-FIX 2 / SHOULD-FIX 4)", () => {
+  const openNew = async (cwd?: string) => {
+    replies["session.list"] = sideList;
+    page = renderApp();
+    await settle();
+    const button = cwd ? document.querySelector<HTMLElement>(`[data-cwd="${cwd}"] [data-testid="project-new-session"]`) : document.querySelector<HTMLElement>('[data-testid="tab-new"]');
+    button!.click();
+    flushSync();
+    await settle(0);
+  };
+  const chip = () => document.querySelector<HTMLElement>('[data-testid="project-chip"]')!;
+
+  it("an explicit SDK pick survives an engine switch, and a Side project stays allowed", async () => {
+    await openNew("/p/local");
+    document.querySelector<HTMLElement>('[data-testid="session-mode-sdk"]')!.click();
+    flushSync();
+    await settle(0);
+    const engine = document.querySelector<HTMLElement>('[data-testid="engine-chip"]')!;
+    engine.focus();
+    engine.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    await settle(0);
+    const option = document.querySelector<HTMLElement>('[data-testid="engine-opencode"]')!;
+    option.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerType: "mouse" }));
+    option.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, button: 0, pointerType: "mouse" }));
+    option.click();
+    flushSync();
+    await settle(0);
+    expect(engine.getAttribute("aria-label")).toBe("Engine: OpenCode");
+    // The SDK pick survived the engine branch (it used to be dropped with the rest of the pick).
+    expect(document.querySelector<HTMLElement>('[data-testid="session-mode-sdk"]')!.getAttribute("aria-pressed")).toBe("true");
+    // ... so the Side project is not disabled by a TUI gate that should not apply.
+    chip().click();
+    flushSync();
+    await settle(0);
+    const side = document.querySelector<HTMLElement>('[data-testid="project-option"][data-project="/p/side"]')!;
+    expect(side.dataset.disabled).toBeUndefined();
+  });
+
+  it("the default TUI mode moves a Side draft to the Hub project when the tab opens (before Enter can send it)", async () => {
+    await openNew("/p/side");
+    expect(chip().textContent).toContain("local");
+    expect(document.querySelector('[data-testid="project-not-allowed"]')).toBeNull();
+    // The Side row stays visibly disabled in the TUI picker, with its reason.
+    chip().click();
+    flushSync();
+    await settle(0);
+    const side = document.querySelector<HTMLElement>('[data-testid="project-option"][data-project="/p/side"]')!;
+    expect(side.dataset.disabled).toBeDefined();
+    expect(side.textContent).toContain("TUI sessions run on this machine only");
+  });
 });
 
 describe("TUI actions in the shell (R15)", () => {

@@ -28,7 +28,7 @@ describe("idleTargets", () => {
     expect(idleTargets(list, new Map(), { ...o, activeId: "act" })).toEqual(["ok"]);
   });
   it("never archives a TUI row: a TUI Session is not an SDK session with an idle close (R15)", () => {
-    const tui = s("tui", { mode: "tui", state: "closed", lastActivity: NOW - 40 * DAY, transcript: false });
+    const tui = s("tui", { mode: "tui", state: "closed", lastActivity: NOW - 40 * DAY, transcript: true });
     const sdk = s("sdk");
     expect(idleTargets([tui, sdk], new Map(), o)).toEqual(["sdk"]);
   });
@@ -55,6 +55,13 @@ describe("groupSessions", () => {
 });
 
 describe("groupEntries", () => {
+  it("a TUI-only target keeps Needs attention but has no Archive idle sessions (R15)", () => {
+    const e = groupEntries({ prefix: "g-", archivedView: false, needsAttention: false, setNeedsAttention: () => {}, archiveCount: () => 0, onArchive: () => {}, disableIdle: true });
+    const ids = e.map((x) => (x.kind === "check" || x.kind === "item" ? x.id : x.kind));
+    expect(ids).toContain("g-needs-attention");
+    expect(ids.some((id) => id.startsWith("g-archive-"))).toBe(false);
+    expect(e.some((x) => x.kind === "label")).toBe(false);
+  });
   const base = { prefix: "g-", archivedView: false, needsAttention: false, setNeedsAttention: () => {}, archiveCount: (d: number) => (d === 1 ? 0 : d), onArchive: () => {} };
   const ids = (e: MenuEntry[]) => e.map((x) => (x.kind === "sep" ? "-" : x.kind === "label" ? "label" : x.kind === "info" ? "info" : x.id));
   it("project: new, worktree, hide, archive, remove", () => {
