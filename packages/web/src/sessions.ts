@@ -177,12 +177,12 @@ export type FilterContext = { sideName: (cwd: string) => string; stateOf: (s: Se
  * One group per working directory (per repository with `worktrees`) whatever the input order; groups and sessions newest first.
  * `query` is the search text or its parse (parseSessionQuery). Tags: different filters combine with AND, the values of one filter with OR.
  * `@project=<name>` keeps only the group with a project (its main checkout or an added worktree) of that name (case-insensitive), worktree rows included.
- * `@side=<label>` keeps the projects (rows of a merged group) of that Side. `@branch=`, `@engine=` (absent = claude), `@status=running|attention` keep the sessions that match
+ * `@side=<label>` keeps the projects (rows of a merged group) of that Side. `@branch=`, `@engine=` (absent = claude), `@mode=tui|sdk`, `@status=running|attention` keep the sessions that match
  * (`filters`: state, Needs attention and Side lookups of the sidebar); `@status=archived` is the caller's `archived`.
  * A text keeps sessions whose title, project name or worktree branch contains it. Archived sessions show only with `archived`, and then only they.
  * With `projects` (the daemon's known projects): one group per project in that order, empty ones too (not with `archived`); other sessions
  * are dropped, except those of the projects' worktrees (`worktrees`: session.list's, docs/spec.md "Projects"). A text or a session-level tag
- * (`@branch`, `@engine`, `@status`) keeps only the groups and rows with a match.
+ * (`@branch`, `@engine`, `@mode`, `@status`) keeps only the groups and rows with a match.
  * `workers` (nestWorkers): a coordinator also matches the text by the title or name of one of its workers, a status by one of its workers.
  * `merge` (with `projects`): the groups of one repository merge (`mergeRepositories`) before the search and `@project=` decide what stays:
  * a project of the repository named by `@project=` keeps the whole merged group, a text also matches a row by its Side label.
@@ -195,7 +195,8 @@ export function groupByCwd(items: SessionListItem[], query: string | ParsedQuery
   const branchTags = values("branch");
   const engineTags = values("engine");
   const statusTags = values("status").filter((v) => v !== "archived");
-  const sessionTagged = !!(branchTags.length || engineTags.length || statusTags.length);
+  const modeTags = values("mode");
+  const sessionTagged = !!(branchTags.length || engineTags.length || statusTags.length || modeTags.length);
   const sideName = filters?.sideName ?? ((cwd: string) => merge?.sideLabel?.(cwd) ?? t("sidebar.filter.thisMachine"));
   const stateOf = filters?.stateOf ?? ((s: SessionListItem) => s.state);
   const attention = filters?.attention ?? ((s: SessionListItem) => s.state === "running" || s.state === "needs_input");
@@ -242,6 +243,7 @@ export function groupByCwd(items: SessionListItem[], query: string | ParsedQuery
   const sessionOk = (s: SessionListItem, found: { g: SessionGroup; row?: WorktreeRow }) =>
     (!branchTags.length || branchTags.includes((branchOf(found) ?? "").toLowerCase())) &&
     (!engineTags.length || engineTags.includes(s.engine ?? "claude")) &&
+    (!modeTags.length || modeTags.includes(s.mode)) &&
     (!statusTags.length || statusOk(s) || !!workers?.get(s.id)?.some(statusOk));
   projects?.forEach(add);
   for (const s of [...items].sort((a, b) => b.lastActivity - a.lastActivity)) {

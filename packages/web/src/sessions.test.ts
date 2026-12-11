@@ -98,6 +98,9 @@ describe("parseSessionQuery", () => {
       { key: "status", value: "attention" },
     ]);
     expect(parseSessionQuery("@status=archived").tags).toEqual([{ key: "status", value: "archived" }]);
+    // R15: the session mode is a filter too (`@mode=TUI` reads as its id).
+    expect(parseSessionQuery("@mode=TUI").tags).toEqual([{ key: "mode", value: "tui" }]);
+    expect(parseSessionQuery("@mode=sdk").tags).toEqual([{ key: "mode", value: "sdk" }]);
   });
   it("two tokens of one filter are two tags", () => {
     expect(parseSessionQuery("@project=foo @project=bar")).toEqual({ tags: [{ key: "project", value: "foo" }, { key: "project", value: "bar" }], text: "" });
@@ -182,6 +185,13 @@ describe("groupByCwd with @side, @branch, @engine, @status", () => {
   it("@engine keeps the sessions of that engine; an absent engine is claude", () => {
     expect(ids("@engine=opencode")).toEqual(["a", "c"]);
     expect(ids("@engine=claude")).toEqual(["b", "d", "e"]);
+  });
+  it("@mode keeps the TUI rows or the SDK rows (R15)", () => {
+    const mixed = [...list, sess("t", "/p/foo", { mode: "tui" }), sess("u", "/p/bar", { mode: "tui" })];
+    const modes = (q: string) => groupByCwd(mixed, q, projects, false, worktrees, undefined, undefined, filters).flatMap((g) => [...g.sessions, ...g.worktrees.flatMap((r) => r.sessions)].map((s) => `${s.id}:${s.mode}`).sort());
+    expect(modes("@mode=tui")).toEqual(["t:tui", "u:tui"]);
+    expect(modes("@mode=sdk")).toEqual(["a:sdk", "b:sdk", "c:sdk", "d:sdk", "e:sdk"]);
+    expect(modes("@mode=tui @status=running")).toEqual([...mixed].filter((s) => s.mode === "tui" && s.state === "running").map((s) => `${s.id}:tui`));
   });
   it("@status=running and @status=attention use the sidebar's lookups", () => {
     expect(ids("@status=running")).toEqual(["a"]);

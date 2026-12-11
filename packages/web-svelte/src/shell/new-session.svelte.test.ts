@@ -293,6 +293,26 @@ it("/skills and /help alone open the Slash commands dialog instead of starting a
   expect(box.value).toBe("");
 });
 
+it("R15: a project this session mode refuses is disabled in the chip with the reason (a TUI Session is Hub-local)", async () => {
+  const onCwd = vi.fn();
+  const allow = (cwd: string) => (cwd === "/p/b" ? { ok: false as const, reason: "TUI sessions run on this machine only" } : { ok: true as const });
+  const { el } = await render({ onCwd, projectAllow: allow });
+  el.querySelector<HTMLElement>('[data-testid="project-chip"]')!.click();
+  await settle();
+  const options = [...document.querySelectorAll<HTMLElement>('[data-testid="project-option"]')];
+  const b = options.find((o) => o.dataset.project === "/p/b")!;
+  expect(b.dataset.disabled).toBeDefined();
+  expect(b.textContent).toContain("TUI sessions run on this machine only");
+  await pick(b);
+  expect(onCwd).not.toHaveBeenCalledWith("/p/b");
+});
+
+it("R15: a current project the mode refuses is explained under the chips", async () => {
+  const allow = (cwd: string) => (cwd === "/p/b" ? { ok: false as const, reason: "TUI sessions run on this machine only" } : { ok: true as const });
+  const { el } = await render({ cwd: "/p/b", projectAllow: allow });
+  expect(el.querySelector('[data-testid="project-not-allowed"]')?.textContent).toContain("TUI sessions run on this machine only");
+});
+
 it("the project chip is an app-styled popup: picking a project sets the draft cwd, Open project…, New project… and Clone repository… open their dialogs, no native select", async () => {
   const onCwd = vi.fn();
   const onOpenProject = vi.fn();

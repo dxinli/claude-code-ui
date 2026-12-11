@@ -1,3 +1,8 @@
+<script lang="ts" module>
+  /** What a phone key bar may ask of the xterm (the same functions the context menu uses). */
+  export type TerminalController = { hasSelection: () => boolean; copySelection: () => void };
+</script>
+
 <script lang="ts">
   import "@xterm/xterm/css/xterm.css";
   import "@web/terminal-font.css";
@@ -45,8 +50,14 @@
     input(data: string): void;
     resize(cols: number, rows: number): void;
     detach(): void;
+    /** The selection access a phone key bar needs (Ctrl+C copies when the xterm has a selection); set once the xterm is open. */
+    controller?: TerminalController;
+    /** The Ctrl latch of the phone key bar: the next typed letter goes out as its control byte (^A for a). */
+    ctrlLatched?: boolean;
+    /** The latch was used (or the next key was not a letter): the pane clears it. */
+    onCtrlConsumed?: () => void;
   }
-  let { status, title, cwd, active, focusShell, focusTick, reattachTick, focusedOnly = false, onSend, viewKey, attach, subscribeOutput, replay, input, resize, detach }: Props = $props();
+  let { status, title, cwd, active, focusShell, focusTick, reattachTick, focusedOnly = false, onSend, viewKey, attach, subscribeOutput, replay, input, resize, detach, controller = $bindable(undefined), ctrlLatched = false, onCtrlConsumed }: Props = $props();
 
   let box = $state.raw<HTMLDivElement>();
   let wrap = $state.raw<HTMLDivElement>();
@@ -126,6 +137,8 @@
         fit.fit();
       };
       term = { t: tm, show };
+      // The key bar's selection access, live for this xterm (a reconnect replaces the terminal and this with it).
+      controller = { hasSelection: () => tm.hasSelection(), copySelection: copy };
       let settled = false;
       void terminalFontSettled().then(() => (settled = true));
       void loadTerminalFont().then(() => {
@@ -145,6 +158,11 @@
       // Typed while offline it would arrive late, out of context: dropped. A focusedOnly pane (the TUI) sends only while active.
       tm.onData((data) => {
         if (status !== "connected" || (focusedOnly && !active)) return;
+        // The key bar's Ctrl latch: one typed letter becomes its control byte (^A .. ^Z), then the latch clears.
+        if (ctrlLatched) {
+          onCtrlConsumed?.();
+          if (/^[A-Za-z]$/.test(data)) data = String.fromCharCode(data.toUpperCase().charCodeAt(0) & 0x1f);
+        }
         for (const part of inputParts(data)) input(part);
       });
       tm.onResize(({ cols, rows }) => {
@@ -189,6 +207,7 @@
         detach();
         tm.dispose();
         term = undefined;
+        controller = undefined;
       };
     });
   });

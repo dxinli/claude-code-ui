@@ -29,9 +29,11 @@
     onCloneRepo: () => void;
     /** The chip's content. */
     trigger: Snippet;
+    /** R15: "which projects a TUI Session may use" (undefined: all). A row it refuses is disabled with `reason`. */
+    allow?: (cwd: string) => { ok: true } | { ok: false; reason: string };
   }
 
-  let { projects, value, onChange, onOpenProject, onNewProject, onCloneRepo, trigger }: Props = $props();
+  let { projects, value, onChange, onOpenProject, onNewProject, onCloneRepo, trigger, allow }: Props = $props();
 
   const side = SideLabel.get();
   let open = $state(false);
@@ -88,11 +90,13 @@
     {/if}
     <ComboboxList class="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain">
       {#each rows as p (p)}
-        <ComboboxItem value={p} label={projectName(p)} class="relative flex min-h-7 w-full cursor-pointer items-center gap-2 rounded-sm py-1 pr-8 pl-3 font-normal outline-hidden select-none data-highlighted:bg-accent data-highlighted:text-accent-foreground data-[selected]:font-medium pointer-coarse:min-h-11">
+        {@const allowRow = allow ? allow(p) : ({ ok: true } as const)}
+        <ComboboxItem value={p} label={projectName(p)} disabled={!allowRow.ok} class="relative flex min-h-7 w-full cursor-pointer items-center gap-2 rounded-sm py-1 pr-8 pl-3 font-normal outline-hidden select-none data-highlighted:bg-accent data-highlighted:text-accent-foreground data-[selected]:font-medium pointer-coarse:min-h-11 data-disabled:cursor-not-allowed data-disabled:opacity-60" data-testid="project-option" data-project={p} data-disabled={!allowRow.ok ? "" : undefined}>
           <ProjectAvatar cwd={p} />
           <span class="flex min-w-0 flex-1 flex-col">
             <span class="truncate">{projectName(p)}</span>
             <span class="truncate text-muted-foreground text-xs" title={p}>{p}</span>
+            {#if !allowRow.ok}<span class="truncate text-muted-foreground text-xs" data-testid="project-option-reason">{allowRow.reason}</span>{/if}
           </span>
           <SideBadge cwd={p} />
           <ComboboxItemIndicator class="pointer-events-none absolute right-2 flex size-4 items-center justify-center">

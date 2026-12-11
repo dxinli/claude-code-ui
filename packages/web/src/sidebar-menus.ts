@@ -52,7 +52,8 @@ export function idleTargets(sessions: SessionListItem[], workers: Map<string, Se
   const limit = o.now - o.days * DAY;
   const ok = (s: SessionListItem) => {
     const st = o.state(s);
-    return !s.archived && s.transcript && st !== "running" && st !== "needs_input" && s.id !== o.activeId && s.lastActivity < limit;
+    // R15: a TUI Session is kept in tmux; idle close is an SDK-session operation and never applies to it.
+    return s.mode !== "tui" && !s.archived && s.transcript && st !== "running" && st !== "needs_input" && s.id !== o.activeId && s.lastActivity < limit;
   };
   const ids: string[] = [];
   for (const s of sessions) {
@@ -94,6 +95,9 @@ export function groupEntries(o: {
   cleanUp?: () => void;
   /** Last section (Remove from list, Delete worktree…). */
   tail?: { id: string; label: string; onSelect: () => void };
+  /** R15: every session of this target is a TUI row: no "Archive idle sessions" (an SDK operation; a TUI row is never an
+   *  idle-close target). Needs attention stays: it is a state filter and TUI rows can need input. */
+  disableIdle?: boolean;
 }): MenuEntry[] {
   const p = o.prefix;
   const e: MenuEntry[] = [];
@@ -112,7 +116,10 @@ export function groupEntries(o: {
     own.forEach((x, i) => e.push(...(i === 0 && !o.copyPath && !o.rename ? [{ kind: "sep" as const }] : []), { kind: "item", id: `${p}project-settings${own.length > 1 ? `-${i}` : ""}`, label: x.label, icon: x.icon, onSelect: x.onSelect }));
   }
   if (!o.archivedView) {
-    e.push({ kind: "sep" }, { kind: "check", id: `${p}needs-attention`, label: t("sidebar.menu.needsAttention"), checked: o.needsAttention, onChange: o.setNeedsAttention }, { kind: "label", label: t("sidebar.menu.archiveIdleOlder") });
+    e.push({ kind: "sep" }, { kind: "check", id: `${p}needs-attention`, label: t("sidebar.menu.needsAttention"), checked: o.needsAttention, onChange: o.setNeedsAttention });
+  }
+  if (!o.archivedView && !o.disableIdle) {
+    e.push({ kind: "label", label: t("sidebar.menu.archiveIdleOlder") });
     for (const d of ARCHIVE_DAYS) {
       const n = o.archiveCount(d);
       e.push({ kind: "item", id: `${p}archive-${d}`, label: `${daysLabel(d)} (${n})…`, disabled: n === 0, onSelect: () => o.onArchive(d) });

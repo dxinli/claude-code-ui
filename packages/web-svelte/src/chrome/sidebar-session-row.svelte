@@ -4,6 +4,7 @@
   import type { QuickCompactGate } from "@web/store.ts";
   import { displayTitle, stateName } from "@web/sessions.ts";
   import EngineTag from "@/components/app/engine-tag.svelte";
+  import ModeBadge from "@/components/app/mode-badge.svelte";
   import RenameInput from "@/components/app/session-actions-rename-input.svelte";
   import SessionContextMenu from "@/components/app/session-actions-session-context-menu.svelte";
   import SessionMenu from "@/components/app/session-actions-session-menu.svelte";
@@ -66,6 +67,8 @@
     compactGate,
     copyId: true,
     tab,
+    // R15: a TUI row hides the SDK-only menu items and offers Restart once the session exited (the row state maps exited→closed).
+    tui: s.mode === "tui" ? { exited: st === "closed" } : undefined,
     worker: workerName ? { closed: st === "closed" } : undefined,
     coordinator: coordinator ? { finished, closed: closedN, cleanUp: cleanable } : undefined,
   });
@@ -100,7 +103,7 @@
           onclick={() => onOpen(s.id)}
           title={tip}
         >
-          <EngineTag engine={s.engine} />
+          {#if s.mode === "tui"}<ModeBadge />{:else}<EngineTag engine={s.engine} />{/if}
           {#if workerName}
             <span class="flex min-w-0 flex-1 flex-col">
               <span class="truncate font-medium text-foreground">{workerName}</span>

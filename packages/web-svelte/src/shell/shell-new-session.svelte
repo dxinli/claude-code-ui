@@ -1,8 +1,9 @@
 <script lang="ts">
   // The new-session tab and the starting-session card (App.tsx 4596-4636).
-  import type { AgentsResult, CommandsResult } from "@claude-ui/protocol";
+  import { LOCAL_SIDE, type AgentsResult, type CommandsResult } from "@claude-ui/protocol";
   import { projectOf, worktreeName } from "@web/sessions.ts";
   import { NEW_TAB } from "@web/tabs.ts";
+  import { t } from "@/lib/runes/i18n.svelte";
   import NewSessionTab from "@/composer/new-session-tab.svelte";
   import StartingSession from "@/composer/starting-session.svelte";
   import { useApp } from "./app-context.ts";
@@ -12,6 +13,23 @@
   const uploadDraft = $derived(app.send.uploadDraft);
   const job = $derived(app.actions.worktreeJob);
   const pending = $derived(app.send.optimistic[NEW_TAB]);
+  // R15/C9: a TUI Session runs only on the Hub's own machine (DESIGN §16): Side projects and Side worktrees are disabled
+  // in the pickers with the reason, while the SDK mode keeps them.
+  // The runtime meaning (createSession): absent = SDK; only an explicit "tui" is Hub-local. `!== "sdk"` would treat a
+  // draft whose mode was lost as TUI and block every Side project.
+  const hubOnly = $derived(app.send.draft.sessionMode === "tui");
+  const sideReason = $derived(t("tui.hubOnlyProject"));
+  const onHub = (cwd: string) => app.conn.sideOf.sideOf(cwd) === LOCAL_SIDE;
+  const projectAllow = $derived((cwd: string) => (hubOnly && !onHub(cwd) ? { ok: false as const, reason: sideReason } : { ok: true as const }));
+  // Opening the tab (or switching to TUI, or picking TUI after an SDK pick) with a Side project selected moves the
+  // draft to the Hub's first project: the picker cannot start there and Enter must never send a Side path to tui.create.
+  $effect(() => {
+    if (!hubOnly) return;
+    const project = app.send.draftProject;
+    if (!project || onHub(project)) return;
+    const hub = app.conn.projects.find(onHub);
+    if (hub) app.send.draftCwd = hub;
+  });
 </script>
 
 <!-- Mounted while the tab is open: hidden, it keeps its draft; replaced by the created session, it starts empty next time. -->
@@ -30,7 +48,15 @@
     models={app.conn.modelsOf(app.send.draftEngine, app.send.draftProject)}
     modelFooter={app.conn.modelFooterOf(app.send.draftEngine, app.send.draftProject)}
     draft={app.send.draft}
-    onDraft={(d) => app.send.changeDraft(d)}
+    onDraft={(d) => {
+      // An SDK pick keeps the Side project; a TUI switch moves the draft to the Hub (the effect above also covers a
+      // Side project already selected when the tab opens).
+      if (d.sessionMode === "tui" && app.send.draftProject && !onHub(app.send.draftProject)) {
+        const hub = app.conn.projects.find(onHub);
+        if (hub) app.send.draftCwd = hub;
+      }
+      app.send.changeDraft(d);
+    }}
     modes={app.send.draftModes}
     caps={app.send.engineEntry?.capabilities}
     onOpenOpenCodeSettings={(engine) => app.cmds.openSettingsGroup(engine)}
@@ -49,6 +75,7 @@
     connected={app.conn.connected}
     insert={app.ws.activeId === NEW_TAB ? app.send.insert : undefined}
     onInserted={() => (app.send.insert = undefined)}
+    {projectAllow}
   />
 {/if}
 {#if app.ws.activeId === NEW_TAB && !!pending?.length && app.send.draftProject}

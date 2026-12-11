@@ -20,7 +20,8 @@
   const act = app.actions;
   const last = $derived(app.tabs.lastClosingGroup);
   const dirty = $derived(app.tabs.dirtyFileCount(last.ids));
-  const deletingTitle = $derived(act.deleting && (app.conn.list.find((s) => s.id === act.deleting)?.title ?? t("app.palette.untitled")));
+  const deletingRow = $derived(act.deleting ? app.conn.list.find((s) => s.id === act.deleting) : undefined);
+  const deletingTitle = $derived(act.deleting && (deletingRow?.title ?? t("app.palette.untitled")));
   const ps = $derived(act.projectSettings);
   // Cancel: back to the chip; closed: the tab that took over (it is in the Tab order), else New session.
   const finalFocus = () =>
@@ -38,7 +39,7 @@
     void app.asides.quickCompact(id).catch((e: Error) => (app.conn.error = t("app.prompt.quickCompactFailed", { message: e.message })));
   }}
 />
-<DeleteDialog title={deletingTitle} onConfirm={() => act.deleteSession(act.deleting!)} onCancel={() => (act.deleting = undefined)} />
+<DeleteDialog title={deletingTitle} tui={deletingRow?.mode === "tui"} onConfirm={() => act.deleteSession(act.deleting!)} onCancel={() => (act.deleting = undefined)} />
 {#snippet cleanupFallback()}<DialogFallback size="cleanup" />{/snippet}
 <OnFirstOpen
   open={!!act.cleanup}

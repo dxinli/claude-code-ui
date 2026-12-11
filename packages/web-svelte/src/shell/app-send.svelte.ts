@@ -1,5 +1,4 @@
 // Send slice: prompts, optimistic bubbles, /clear queue, configure, respond, first send, the new-session draft (App.tsx 398-408, 448, 461-463, 522-524, 688-691, 762-765, 857-858, 1079-1117, 1119-1143, 1879-1967, 2111-2142, 2387-2392, 2436-2450, 2492-2496, 2987-2999, 3407-3424, 3438-3474, 3895).
-import { basename } from "node:path";
 import { untrack } from "svelte";
 import { ALL_CAPABILITIES, SESSION_MODES, capabilitiesOf, engineCapabilities, engineOf, permissionModesFor, type CreateResult, type DefaultModeResult, type Engine, type FsSearchResult, type PermissionMode, type PromptResult, type RespondResult, type SearchHit, type SessionInfo, type SetModelResult, type UploadResult, type SessionListItem } from "@claude-ui/protocol";
 import type { Request } from "@web/client.ts";
@@ -7,6 +6,7 @@ import { clearing } from "@web/clear.ts";
 import { NEW_TAB_DRAFT, saveDraft } from "@web/drafts.ts";
 import { sessionDiffChoice } from "@web/diff-mode.ts";
 import { firstSendMarks } from "@web/first-send.ts";
+import { baseName } from "@web/paths.ts";
 import { NEW_DRAFT, autoUnavailable, draftStartMode, type DraftPick, type FirstMessage, type StartOptions } from "@web/new-session.ts";
 import { addPending, dropPending, movePending, pendingKey, promptedIds, pruneEchoed, type Pending } from "@web/optimistic.ts";
 import { ownerOf } from "@web/pane-ref.ts";
@@ -287,7 +287,7 @@ export function createSend(app: App): SendSlice {
   /** M0: a TUI Session starts in tmux (the real Claude Code TUI in the browser); the typed first
    *  message is not sent — the user types in the terminal from there on (R16, C1). */
   async function createTuiSession(cwd: string, first: FirstMessage) {
-    const session = await client().request<{ session: SessionListItem }>({ type: "tui.create", name: basename(cwd), cwd });
+    const session = await client().request<{ session: SessionListItem }>({ type: "tui.create", name: baseName(cwd), cwd });
     app.conn.infos = { ...app.conn.infos, [session.session.id]: session.session };
     void app.conn.refreshList();
     app.ws.openUi(session.session.id);
@@ -364,9 +364,11 @@ export function createSend(app: App): SendSlice {
   // A model without auto support takes the draft out of auto mode, like the daemon does for a session.
   function changeDraft(d: StartOptions) {
     if (d.engine !== draft.engine) {
-      // Another Engine has its own models, modes and effort levels.
+      // Another Engine has its own models, modes and effort levels. The session mode (TUI / SDK) is not an Engine
+      // choice: an explicit SDK pick survives the switch (M3 review).
       const offered = modesFor(d.engine!, "default");
-      pick = { engine: d.engine, mode: pick.mode && offered.includes(pick.mode) ? pick.mode : undefined };
+      const sessionMode = d.sessionMode ?? pick.sessionMode;
+      pick = { engine: d.engine, mode: pick.mode && offered.includes(pick.mode) ? pick.mode : undefined, ...(sessionMode && { sessionMode }) };
       return;
     }
     const list = app.conn.modelsOf(draftEngine, draftProject);

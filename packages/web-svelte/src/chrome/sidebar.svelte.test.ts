@@ -203,6 +203,46 @@ describe("menus", () => {
     expect(onAction).toHaveBeenLastCalledWith("c", "delete");
   });
 
+  it("a TUI Session row shows the mode badge instead of the engine tag (R15)", () => {
+    const tui: SessionListItem = { ...item("t", "/home/u/web", "Terminal one", 1, "idle"), mode: "tui", engine: "claude" };
+    const { rows } = render({ list: [tui, LIST[1]!] });
+    const t = rows().find((r) => r.dataset.sessionId === "t")!;
+    const badge = t.querySelector<HTMLElement>('[data-testid="mode-badge"]')!;
+    expect(badge.dataset.mode).toBe("tui");
+    expect(badge.getAttribute("title")).toBe("TUI");
+    expect(badge.querySelector(".sr-only")?.textContent).toBe("TUI");
+    expect(t.querySelector('[data-testid="engine-tag"]')).toBeNull();
+    // An SDK row keeps its engine tag.
+    expect(rows().find((r) => r.dataset.sessionId === "b")!.querySelector('[data-testid="engine-tag"]')).toBeTruthy();
+  });
+
+  it("a TUI Session's menu hides Archive and Quick compact, offers Rename/Close tab/Delete while running, and Restart once exited (R15)", async () => {
+    const running: SessionListItem = { ...item("t", "/home/u/web", "Running tui", 1, "running"), mode: "tui" };
+    const exited: SessionListItem = { ...item("x", "/home/u/api", "Exited tui", 2, "closed"), mode: "tui", tuiState: "exited" };
+    const { q, onAction } = render({ list: [running, exited, LIST[1]!], openTabs: new Set(["t"]) });
+    open(q('[aria-label="Actions for Running tui"]'));
+    await wait();
+    expect(document.querySelector('[data-testid="action-rename"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="action-close-tab"]')).not.toBeNull();
+    // SDK-transcript operations are hidden on a TUI row.
+    expect(document.querySelector('[data-testid="action-archive"]')).toBeNull();
+    expect(document.querySelector('[data-testid="action-quick-compact"]')).toBeNull();
+    // Delete kills tmux, so it is enabled even while the session runs.
+    expect(document.querySelector('[data-testid="action-delete"]')!.getAttribute("aria-disabled")).not.toBe("true");
+    expect(document.querySelector('[data-testid="action-restart"]')).toBeNull();
+    document.querySelector<HTMLElement>('[data-testid="action-delete"]')!.click();
+    flushSync();
+    expect(onAction).toHaveBeenLastCalledWith("t", "delete");
+    await wait();
+    // An exited TUI row offers Restart.
+    open(q('[aria-label="Actions for Exited tui"]'));
+    await wait();
+    expect(document.querySelector('[data-testid="action-restart"]')).not.toBeNull();
+    document.querySelector<HTMLElement>('[data-testid="action-restart"]')!.click();
+    flushSync();
+    expect(onAction).toHaveBeenLastCalledWith("x", "restart");
+  });
+
   it("the options menu has checkbox and radio items; Sort projects by name orders the groups A to Z", async () => {
     const { q, groups } = render();
     open(q('[data-testid="sidebar-options"]'));
@@ -367,7 +407,7 @@ describe("session search filters", () => {
     await wait();
     const options = () => [...document.querySelectorAll('[data-testid="search-suggestion"]')].map(txt);
     expect(options()[0]).toContain("@project");
-    for (let i = 0; i < 5 && !options().some((o) => o?.startsWith("@status")); i++) key(input, "ArrowDown");
+    for (let i = 0; i < 6 && !options().some((o) => o?.startsWith("@status")); i++) key(input, "ArrowDown");
     typeAt("@project=");
     await wait();
     expect(options()).toContain("web");

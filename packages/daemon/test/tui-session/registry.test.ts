@@ -57,6 +57,16 @@ describe("parseRegistry (version, normalise, drop-invalid)", () => {
   });
 });
 
+describe("the M3 user-title flag", () => {
+  it("round-trips userTitle: true and drops any other value while keeping the row", () => {
+    expect(parseRegistry({ version: 1, sessions: [{ ...meta(), userTitle: true }] })).toEqual({ version: 1, sessions: [meta({ userTitle: true })] });
+    expect(metaOf({ ...meta(), userTitle: true })).toEqual(meta({ userTitle: true }));
+    for (const bad of [false, 1, "true", null]) {
+      expect(parseRegistry({ version: 1, sessions: [{ ...meta(), userTitle: bad }] })).toEqual({ version: 1, sessions: [meta()] });
+    }
+  });
+});
+
 describe("the registry file", () => {
   it("saves 0600, round-trips, and leaves no temp file", () => {
     const d = dir();

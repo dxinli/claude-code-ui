@@ -4,7 +4,7 @@
 // reality once, never blocking `listen`, and never attaching or resuming (A1 step 4); `restart()` starts an exited
 // session again from transcript reality (Q4/Q5); a 30 s drift poll re-reconciles a `/clear` inside the TUI.
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import type { ServerMessage, SessionListItem, TuiTranscriptResult } from "@claude-ui/protocol";
 import { TUI_TRANSCRIPT_PARTS_MAX, tuiTerminalId } from "@claude-ui/protocol";
@@ -105,6 +105,8 @@ export type TuiRecord = {
   transcriptTimer?: NodeJS.Timeout;
   /** M2: the last derived title was applied (or the default was reset by /clear). */
   titleAdopted?: boolean;
+  /** M3: the operator named this session; the name beats every Transcript-derived title (adoption never overrides it). */
+  userTitle?: true;
   /** M2: a SessionEnd announced `exited`; the runtime stays ≤5 s for pane_dead_status, then `markExited` finalizes. */
   hookExited?: boolean;
   hookExitTimer?: NodeJS.Timeout;
@@ -142,6 +144,10 @@ export type TuiManager = {
   readonly ready: Promise<void>;
   /** Starts an exited session again in a new tmux session (same Session ID); resume from transcript reality, or `fresh`. */
   restart(sessionId: string, o?: { fresh?: boolean }): Promise<{ session: SessionListItem } | TuiManagerFailure>;
+  /** M3: a user title (1..200 characters, trimmed) that wins over the Transcript's; persisted as `userTitle`. */
+  rename(sessionId: string, name: string): TuiManagerFailure | undefined;
+  /** M3: kills tmux even while running, then removes the record, settings and FIFO; the Transcript stays (C5). */
+  delete(sessionId: string): Promise<TuiManagerFailure | undefined>;
   /** Test seam: one FIFO chunk of a live session (the poller's path in production). */
   onFifoChunk(sessionId: string, chunk: Buffer): void;
   /** Never kills tmux (C3): stops the pollers, the FIFO readers and the Attach PTYs, saves the registry. */
@@ -222,6 +228,10 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
    *  `create()` writes its settings before it puts the record in the map. */
   let reconciled = false;
   const creating = new Set<string>();
+  /** M3: sessions being deleted: a restart still awaiting a tmux probe/start re-checks this and leaves nothing behind. */
+  const deleting = new Set<string>();
+  /** The restart's answer after the session was deleted while it waited (nothing of it may survive). */
+  const deletedUnder = (): TuiManagerFailure => ({ code: "session_not_found", message: "the TUI session was deleted" });
   const sweepSettings = () => {
     if (!reconciled) return;
     try {
@@ -303,9 +313,9 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
     return transcriptFile(o.projectsDir, r.cwd, r.claudeSessionId);
   };
 
-  /** The first derived title wins over the default folder name only (a user-given name stays). */
+  /** The first derived title wins over the default folder name only (a user-given name always stays, M3). */
   const adoptTitle = (r: TuiRecord, title: string | undefined): boolean => {
-    if (!title || r.titleAdopted || r.name !== defaultName(r.cwd)) return false;
+    if (!title || r.userTitle || r.titleAdopted || r.name !== defaultName(r.cwd)) return false;
     r.name = title;
     r.titleAdopted = true;
     commit();
@@ -386,9 +396,8 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
       const id = effect.adopt.claudeSessionId;
       if (UUID.test(id) && id !== r.claudeSessionId) {
         // A title that came from the previous conversation must not stick: the row goes back to its folder name until
-        // the new conversation's first prompt names it. M2 has no rename, so a restored name that is not the folder
-        // name came from a transcript (M3's user-title flag will refine this).
-        const hadAdoptedTitle = r.titleAdopted || r.name !== defaultName(r.cwd);
+        // the new conversation's first prompt names it. A user title (M3) survives the /clear.
+        const hadAdoptedTitle = !r.userTitle && (r.titleAdopted || r.name !== defaultName(r.cwd));
         r.claudeSessionId = id;
         r.transcriptPath = undefined;
         r.transcriptStamp = undefined;
@@ -409,7 +418,7 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
     }
     r.live = next;
 
-    if (effect.titleReset !== undefined) {
+    if (effect.titleReset !== undefined && !r.userTitle) {
       r.name = effect.titleReset;
       r.titleAdopted = false;
       commit();
@@ -556,7 +565,8 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
     clearTimeout(rec.hookExitTimer);
     clearTimeout(rec.hookHealthTimer);
     clearTimeout(rec.transcriptTimer);
-    rec.hookExitTimer = rec.hookHealthTimer = rec.transcriptTimer = undefined;
+    clearTimeout(rec.cardTimer);
+    rec.hookExitTimer = rec.hookHealthTimer = rec.transcriptTimer = rec.cardTimer = undefined;
     for (const l of rec.listeners.values()) l.detach?.();
     rec.listeners.clear();
     rec.runtime?.close();
@@ -885,7 +895,7 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
           continue;
         }
         if (cur.runtime) continue;
-        Object.assign(cur, { claudeSessionId: m.claudeSessionId, name: m.name, cwd: m.cwd, createdAt: m.createdAt, state: m.state, exited: m.state === "exited", ...(m.hookToken !== undefined && { hookToken: m.hookToken }) });
+        Object.assign(cur, { claudeSessionId: m.claudeSessionId, name: m.name, cwd: m.cwd, createdAt: m.createdAt, state: m.state, exited: m.state === "exited", userTitle: m.userTitle, ...(m.hookToken !== undefined && { hookToken: m.hookToken }) });
         if (m.state === "exited") cur.live = { live: "idle" };
         if (m.exitCode !== undefined) cur.exitCode = m.exitCode;
         if (m.exitedAt !== undefined) cur.exitedAt = m.exitedAt;
@@ -924,7 +934,7 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
   };
 
   /** The record of a persisted row: an exited one has no runtime, a running one is rebuilt by its plan. */
-  const restoreRecord = (m: { sessionId: string; claudeSessionId: string; name: string; cwd: string; createdAt: number; state: "running" | "exited"; exitCode?: number; exitedAt?: number; hookToken?: string }): TuiRecord => {
+  const restoreRecord = (m: { sessionId: string; claudeSessionId: string; name: string; cwd: string; createdAt: number; state: "running" | "exited"; exitCode?: number; exitedAt?: number; hookToken?: string; userTitle?: true }): TuiRecord => {
     const rec: TuiRecord = {
       sessionId: m.sessionId,
       claudeSessionId: m.claudeSessionId,
@@ -937,6 +947,7 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
       live: m.state === "exited" ? { live: "idle" } : initialHookState(),
       hooks: "unknown",
       ...(m.hookToken !== undefined && { hookToken: m.hookToken }),
+      ...(m.userTitle === true && { userTitle: true }),
       ...(m.exitCode !== undefined && { exitCode: m.exitCode }),
       ...(m.exitedAt !== undefined && { exitedAt: m.exitedAt }),
       ...(m.state === "exited" && { exited: true }),
@@ -969,7 +980,7 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
       // title taken from it goes back to the folder until the new conversation's first prompt names it.
       rec.transcriptPath = undefined;
       rec.transcriptStamp = undefined;
-      const hadAdoptedTitle = rec.titleAdopted || rec.name !== defaultName(rec.cwd);
+      const hadAdoptedTitle = !rec.userTitle && (rec.titleAdopted || rec.name !== defaultName(rec.cwd));
       rec.titleAdopted = false;
       if (hadAdoptedTitle) rec.name = defaultName(rec.cwd);
       commit();
@@ -985,7 +996,60 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
     drift.unref?.();
   };
 
+  // ---- M3: rename and delete ----------------------------------------------------------------------------------------------
+
+  /** A user title: trimmed, non-empty, at most 200 characters (the web title input's cap). It wins over the Transcript. */
+  const rename = (sessionId: string, name: string): TuiManagerFailure | undefined => {
+    const rec = record(sessionId);
+    if (!rec) return { code: "session_not_found", message: `no TUI session ${sessionId}` };
+    const title = typeof name === "string" ? name.trim() : "";
+    if (!title || title.length > 200) return { code: "bad_name", message: "name must be 1 to 200 characters" };
+    rec.name = title;
+    rec.userTitle = true;
+    commit();
+    broadcast({ type: "sessions.changed" });
+  };
+
+  /** R15: the tmux session is killed even while running; the record, its settings and its FIFO go. The Claude Code
+   *  Transcript is never touched (C5). A failed kill keeps the whole live session (runtime, poll, listeners) so the
+   *  operator can try again: nothing is dropped before tmux is gone. */
+  const remove = async (sessionId: string): Promise<TuiManagerFailure | undefined> => {
+    const rec = record(sessionId);
+    if (!rec) return { code: "session_not_found", message: `no TUI session ${sessionId}` };
+    // A restart in flight is cancelled from here on: it re-checks the tombstone after each await (see `restart`).
+    deleting.add(sessionId);
+    try {
+      await adapter.killSessionQuiet(tmuxNameOf(sessionId));
+    } catch (e) {
+      deleting.delete(sessionId);
+      return { code: "delete_failed", message: String((e as { message?: string }).message ?? e) };
+    }
+    try {
+      // tmux is gone: no more frames can arrive for this session, and the record leaves the map before any cleanup.
+      dropRuntime(rec);
+      records.delete(sessionId);
+      commit();
+    } finally {
+      deleting.delete(sessionId);
+    }
+    // Best-effort cleanup of the files: a failure here (a locked FIFO) never fails or half-applies the delete.
+    try {
+      rmSync(fifoPath(o.stateDir, sessionId), { force: true });
+    } catch {
+      // A locked FIFO (or a folder left there) never fails the delete: the record is already gone (best-effort cleanup).
+    }
+    try {
+      removeSettings(settingsFileOf(sessionId));
+    } catch {
+      // Same for the settings file (best-effort cleanup; the operator can remove a leftover by hand).
+    }
+    broadcast({ type: "sessions.changed", deleted: sessionId });
+  };
+
   // ---- Restart (plan Q4) --------------------------------------------------------------------------------------------------
+
+  /** True once the session was deleted (its tombstone or its record removal): a restart still awaiting must not revive it. */
+  const goneNow = (sessionId: string) => deleting.has(sessionId) || !records.has(sessionId);
 
   const restart = async (sessionId: string, { fresh = false } = {}): Promise<{ session: SessionListItem } | TuiManagerFailure> => {
     if (closed) return { code: "tmux_failed", message: "the daemon is shutting down" };
@@ -995,7 +1059,8 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
     if (!cwdOk(rec.cwd)) return { code: "cwd_not_allowed", message: `not a directory inside the allowlisted roots: ${rec.cwd}` };
     const bin = o.claudeBin?.();
     if (!bin || !existsSync(bin)) return { code: "claude_missing", message: `the Claude CLI at ${bin ?? "(unset)"} is missing` };
-    if (await adapter.missing()) return { code: "tmux_missing", message: "tmux is not installed; install it to run TUI sessions" };
+    if (await adapter.missing()) return goneNow(sessionId) ? deletedUnder() : { code: "tmux_missing", message: "tmux is not installed; install it to run TUI sessions" };
+    if (goneNow(sessionId)) return deletedUnder();
     // The resume target is transcript reality (Q5): the newest transcript within the floor wins (a `/clear` typed just
     // before the exit), else the stored id only when its file exists, else a fresh conversation.
     // At restart no CLI is alive for this pane, but an SDK sibling in the same folder may hold the newest transcript:
@@ -1012,6 +1077,7 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
       : fresh
         ? { claudeSessionId: randomUUID(), resumed: false as const, reason: "fresh" as const }
         : { claudeSessionId: rec.claudeSessionId, resumed: true as const, reason: "stored" as const };
+    if (goneNow(sessionId)) return deletedUnder();
     if (target.reason === "no-file") console.warn(`tui ${sessionId}: no transcript for the stored Claude Session ID; starting a new conversation`);
     const tmuxName = tmuxNameOf(sessionId);
     // Before anything touches the same-named tmux session: the old runtime (FIFO reader, Attach PTY, poll) is gone, so a
@@ -1031,6 +1097,11 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
         36,
         startCommand({ cwd: rec.cwd, claudeBin: bin, sessionId: target.claudeSessionId, resume: target.resumed ? target.claudeSessionId : undefined, ...(injected && { settingsFile: settingsFileOf(sessionId) }) }),
       );
+      // A delete ran while the tmux session was being started: kill it, leave no record, runtime, FIFO or settings behind.
+      if (goneNow(sessionId)) {
+        await adapter.killSessionQuiet(tmuxName).catch(() => {});
+        return deletedUnder();
+      }
     } catch (err) {
       return { code: (err as { code?: string }).code ?? "tmux_failed", message: String((err as { message?: string }).message ?? err) };
     }
@@ -1052,7 +1123,12 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
       rec.live = initialHookState();
       rec.hookExited = false;
       rec.hooks = injected ? "unknown" : "degraded";
-      if (fresh) {
+      if (goneNow(sessionId)) {
+        dropRuntime(rec);
+        await adapter.killSessionQuiet(tmuxName).catch(() => {});
+        return deletedUnder();
+      }
+      if (fresh && !rec.userTitle) {
         rec.name = defaultName(rec.cwd);
         rec.titleAdopted = false;
         rec.transcriptPath = undefined;
@@ -1174,6 +1250,8 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
     start,
     ready,
     restart,
+    rename,
+    delete: remove,
     onFifoChunk: (sessionId, chunk) => record(sessionId)?.runtime?.onFifoChunk(chunk),
     close,
     closeProcess,

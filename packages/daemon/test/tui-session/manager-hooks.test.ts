@@ -1,5 +1,5 @@
 // @module-tag user-visible
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -53,7 +53,7 @@ afterEach(() => {
 const setup = (o: Partial<TuiManagerOptions> = {}) => {
   const dir = (o.stateDir as string | undefined) ?? mkdtempSync(join(tmpdir(), "tui-hooks-mgr-"));
   const broadcasts: ServerMessage[] = [];
-  const pty = { fd: 3, _socket: { destroyed: false }, onData: () => {}, onExit: () => {}, resize: () => {}, kill: () => {} };
+  const pty = { fd: 3, _socket: { destroyed: false }, onData: () => {}, onExit: () => {}, resize: () => {}, kill: vi.fn() };
   const base = { url: BASE as string | undefined };
   const mgr = createTuiManager({
     socket: join(dir, "tmux.sock"),
@@ -454,5 +454,150 @@ describe("M2 review findings", () => {
     expect(created).not.toHaveProperty("code");
     const id = (created as { session: { id: string } }).session.id;
     expect(existsSync(s.settingsPath(id))).toBe(true);
+  });
+});
+
+// M3 (ticket #8, R1/R13/R15): a user title wins over the Transcript's, and delete kills tmux + clears the record,
+// settings and FIFO while the Transcript stays untouched (C5).
+describe("rename", () => {
+  it("a user title is trimmed, persisted with its flag, and the Transcript's title never overrides it", async () => {
+    const s = setup({ mainOf: readJsonl });
+    const { id, token } = await created(s);
+    expect(await s.mgr.rename(id, "  Release notes  ")).toBeUndefined();
+    expect(s.mgr.list()[0]!.title).toBe("Release notes");
+    expect(s.row()).toMatchObject({ name: "Release notes", userTitle: true });
+    expect(s.broadcasts).toContainEqual({ type: "sessions.changed" });
+    // The session's own transcript names it: adopted titles no longer apply.
+    const own = String(s.row()["claudeSessionId"]);
+    writeTranscript(s.dir, own, [userText("u1", "PROMPT TITLE")]);
+    expect(((await s.mgr.transcript(id)) as { title?: string }).title).toBe("PROMPT TITLE");
+    expect(s.mgr.list()[0]!.title).toBe("Release notes");
+    // A /clear starts a new conversation: the user title survives it too.
+    s.mgr.hook(id, token, payload("SessionStart", { session_id: NEW, source: "clear" }));
+    expect(s.mgr.list()[0]!.title).toBe("Release notes");
+    expect(s.row()).toMatchObject({ name: "Release notes", userTitle: true });
+  });
+
+  it("refuses an empty, over-long or unknown target", async () => {
+    const s = setup();
+    const { id } = await created(s);
+    expect(await s.mgr.rename(id, "   ")).toMatchObject({ code: "bad_name" });
+    expect(await s.mgr.rename(id, "x".repeat(201))).toMatchObject({ code: "bad_name" });
+    expect(await s.mgr.rename("00000000-0000-0000-0000-000000000000", "ok")).toMatchObject({ code: "session_not_found" });
+    expect(s.mgr.list()[0]!.title).toBe(basename(REAL));
+  });
+});
+
+describe("delete", () => {
+  it("kills the tmux session, clears the record, settings and FIFO, and never touches the Transcript", async () => {
+    const r = recording();
+    const s = setup({ run: r.run, mainOf: readJsonl });
+    const { id } = await created(s);
+    const own = String(s.row()["claudeSessionId"]);
+    const transcript = writeTranscript(s.dir, own, [userText("u1", "KEEP ME")]);
+    const before = readFileSync(transcript, "utf8");
+    const fifo = join(s.dir, "tui", `${id}.fifo`);
+    expect(existsSync(fifo)).toBe(true);
+    expect(existsSync(s.settingsPath(id))).toBe(true);
+    // The manager stores the runtime's `detach` callback (the fixture's live source), not the listener's own.
+    let frames = 0;
+    expect(s.mgr.attach(id, {}, { onOutput: () => (frames += 1) })).toHaveProperty("scrollback");
+    expect(await s.mgr.delete(id)).toBeUndefined();
+    const kill = r.calls.find((c) => c.includes("kill-session"));
+    expect(kill?.[kill.indexOf("-t") + 1]).toBe(tmuxNameOf(id));
+    expect(s.mgr.list()).toEqual([]);
+    expect(s.registry()).toEqual([]);
+    expect(existsSync(fifo)).toBe(false);
+    expect(existsSync(s.settingsPath(id))).toBe(false);
+    // C5: the Claude Code transcript is read-only: it stays byte for byte.
+    expect(readFileSync(transcript, "utf8")).toBe(before);
+    // No runtime is left behind the deleted id: a FIFO chunk reaches no listener and its PTY was stopped.
+    const pty = s.pty;
+    s.mgr.onFifoChunk(id, Buffer.from("late\n"));
+    expect(frames).toBe(0);
+    expect(pty.kill).toHaveBeenCalled();
+    expect(s.broadcasts).toContainEqual({ type: "sessions.changed", deleted: id });
+    expect(s.mgr.attach(id, {}, { onOutput: () => {} })).toMatchObject({ code: "session_not_found" });
+  });
+
+  it("deletes a running session too (no stop-first rule) and refuses an unknown one", async () => {
+    const s = setup();
+    const { id } = await created(s);
+    expect(s.mgr.list()[0]!.state).toBe("running");
+    expect(await s.mgr.delete(id)).toBeUndefined();
+    expect(await s.mgr.delete(id)).toMatchObject({ code: "session_not_found" });
+  });
+
+  it("a failed tmux kill keeps a live session: still attachable, still polled, settings kept (review MUST-FIX 1)", async () => {
+    let dead = false;
+    const run: TmuxRunner = async (argv) => {
+      if (argv[1] === "-V") return { status: 0, stdout: "tmux 3.4\n", stderr: "" };
+      if (argv.includes("kill-session")) return { status: 1, stdout: "", stderr: "boom" };
+      if (argv.includes("display-message")) return { status: 0, stdout: dead ? "120 36 1 0" : `120 36 0  ${REAL} claude\n`, stderr: "" };
+      return { status: 0, stdout: "", stderr: "" };
+    };
+    const s = setup({ run });
+    const { id } = await created(s);
+    let frames = 0;
+    expect(s.mgr.attach(id, {}, { onOutput: () => (frames += 1) })).toHaveProperty("scrollback");
+    expect(await s.mgr.delete(id)).toMatchObject({ code: "delete_failed" });
+    expect(s.mgr.list()[0]!.id).toBe(id);
+    expect(s.mgr.list()[0]!.state).toBe("running");
+    expect(existsSync(s.settingsPath(id))).toBe(true);
+    // The runtime was never dropped: the Attach PTY streams and a new tab can still attach (no zombie row).
+    s.mgr.onFifoChunk(id, Buffer.from("live\n"));
+    expect(frames).toBe(1);
+    expect(s.mgr.attach(id, {}, { onOutput: () => {} })).toHaveProperty("scrollback");
+    // Its poll still observes the pane: a dead pane marks it exited (the row is not left running forever).
+    dead = true;
+    await vi.waitFor(() => expect(s.mgr.list()[0]!.tuiState).toBe("exited"), { timeout: 5_000, interval: 100 });
+  });
+
+  it("a cleanup failure after the kill does not fail or half-apply the delete: record, settings and FIFO go (review SHOULD-FIX 3)", async () => {
+    const s = setup();
+    const { id } = await created(s);
+    // Both cleanup paths now throw: a non-empty folder where the FIFO and the settings file were (removeSettings'
+    // rmSync is non-recursive). The delete must still drop the record first and succeed (best-effort cleanup).
+    const fifo = join(s.dir, "tui", `${id}.fifo`);
+    rmSync(fifo, { force: true });
+    mkdirSync(fifo, { recursive: true });
+    writeFileSync(join(fifo, "x"), "x");
+    const settings = s.settingsPath(id);
+    rmSync(settings, { force: true });
+    mkdirSync(settings, { recursive: true });
+    writeFileSync(join(settings, "x"), "x");
+    expect(await s.mgr.delete(id)).toBeUndefined();
+    expect(s.mgr.list()).toEqual([]);
+    expect(s.registry()).toEqual([]);
+    expect(existsSync(settings)).toBe(true); // cleanup could not remove it; the delete still applied
+    expect(s.broadcasts).toContainEqual({ type: "sessions.changed", deleted: id });
+  });
+
+  it("a delete during an in-flight restart is not resurrected by the restart (review SHOULD-FIX 5)", async () => {
+    const ID = "11111111-2222-3333-4444-555555555555";
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let restarting = false;
+    const run: TmuxRunner = async (argv) => {
+      if (argv[1] === "-V") return { status: 0, stdout: "tmux 3.4\n", stderr: "" };
+      // new-session of the restart stalls until the delete ran.
+      if (argv.includes("new-session") && restarting) await gate;
+      return { status: 0, stdout: "", stderr: "" };
+    };
+    const s = setup({ run });
+    s.seed([{ sessionId: ID, claudeSessionId: NEW, name: "demo", cwd: REAL, createdAt: 1_000, state: "exited", exitedAt: 2_000 }]);
+    await s.mgr.start();
+    restarting = true;
+    const restart = s.mgr.restart(ID);
+    await vi.waitFor(() => expect(restarting).toBe(true));
+    // Give the restart time to reach its await on new-session.
+    await new Promise((r) => setTimeout(r, 20));
+    expect(await s.mgr.delete(ID)).toBeUndefined();
+    release();
+    const outcome = await restart;
+    expect(outcome).toMatchObject({ code: "session_not_found" });
+    expect(s.mgr.list()).toEqual([]);
+    expect(s.registry()).toEqual([]);
+    expect(existsSync(join(s.dir, "tui", `${ID}.fifo`))).toBe(false);
   });
 });

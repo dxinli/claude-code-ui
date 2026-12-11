@@ -40,7 +40,7 @@ const setup = (run: TmuxRunner, isRemoving: (cwd: string) => boolean = () => fal
   const conn = { ws: { bufferedAmount: 0 } as never, send: (m: ServerMessage) => sent.push(m), sameHost: true, sameBrowser: true, fromHub: false, nonceFor: () => "" };
   const projects: string[] = [];
   const area = createTuiArea({ allowed: (p) => (p === REAL ? REAL : undefined), isRemoving, tui, addProject: (cwd) => projects.push(cwd) }, conn);
-  const call = async (type: "tui.create" | "tui.attach" | "tui.detach" | "tui.restart" | "tui.transcript", msg: Record<string, unknown>) => {
+  const call = async (type: "tui.create" | "tui.attach" | "tui.detach" | "tui.restart" | "tui.transcript" | "tui.rename" | "tui.delete", msg: Record<string, unknown>) => {
     sent.length = 0;
     const r: Respond = {
       reply: (result) => (sent.push({ type: "reply", reqId: "1", result })),
@@ -145,5 +145,29 @@ describe("tui.transcript through the area", () => {
     expect(await call("tui.transcript", { sessionId: "nope" })).toMatchObject([{ type: "error", code: "session_not_found" }]);
     expect(await call("tui.transcript", { sessionId, limit: 0 })).toMatchObject([{ type: "error", code: "bad_request" }]);
     expect(await call("tui.transcript", { sessionId, limit: 301 })).toMatchObject([{ type: "error", code: "bad_request" }]);
+  });
+});
+
+describe("tui.rename and tui.delete through the area (M3)", () => {
+  it("renames a session (trimmed, sessions.changed) and refuses a bad or unknown name", async () => {
+    const { tui, call } = setup(recording().run);
+    const created = await tui.create({ cwd: REAL, name: "demo" });
+    const sessionId = (created as { session: { id: string } }).session.id;
+    expect(await call("tui.rename", { sessionId, name: "  My notes " })).toMatchObject([{ type: "reply" }]);
+    expect(tui.list()[0]!.title).toBe("My notes");
+    expect(await call("tui.rename", { sessionId, name: "  " })).toMatchObject([{ type: "error", code: "bad_name" }]);
+    expect(await call("tui.rename", { sessionId, name: 42 })).toMatchObject([{ type: "error", code: "bad_name" }]);
+    expect(await call("tui.rename", { sessionId: "nope", name: "ok" })).toMatchObject([{ type: "error", code: "session_not_found" }]);
+  });
+
+  it("deletes a session and answers session_not_found twice", async () => {
+    const r = recording();
+    const { tui, call } = setup(r.run);
+    const created = await tui.create({ cwd: REAL, name: "demo" });
+    const sessionId = (created as { session: { id: string } }).session.id;
+    expect(await call("tui.delete", { sessionId })).toMatchObject([{ type: "reply" }]);
+    expect(r.calls.some((c) => c.includes("kill-session"))).toBe(true);
+    expect(tui.list()).toEqual([]);
+    expect(await call("tui.delete", { sessionId })).toMatchObject([{ type: "error", code: "session_not_found" }]);
   });
 });
