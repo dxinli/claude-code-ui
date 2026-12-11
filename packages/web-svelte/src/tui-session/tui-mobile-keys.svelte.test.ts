@@ -41,6 +41,18 @@ describe("the TUI key bar", () => {
     picked.done();
   });
 
+  it("at 390px the bar is a contract that cannot widen the page and keeps 44px targets (Q4)", () => {
+    const r = render({ onKey: () => {} });
+    const bar = r.target.querySelector<HTMLElement>('[data-testid="tui-mobile-keys"]')!;
+    expect(bar.getAttribute("role")).toBe("toolbar");
+    // It scrolls its own keys and never the page; below md only; it never grows wider than its column.
+    for (const c of ["overflow-x-auto", "md:hidden", "max-w-full", "min-w-0"]) expect(bar.classList.contains(c), c).toBe(true);
+    const buttons = [...bar.querySelectorAll("button")];
+    expect(buttons.length).toBe(8); // Esc, Tab, 4 arrows, Ctrl, ^C
+    for (const b of buttons) expect(b.classList.contains("min-w-11"), b.getAttribute("data-testid") ?? "").toBe(true);
+    r.done();
+  });
+
   it("the Ctrl key is a latch: it reports the toggle and shows its pressed state", () => {
     const states: boolean[] = [];
     const r = render({ onKey: () => {}, ctrl: true, onCtrl: (on) => states.push(on) });
@@ -48,6 +60,21 @@ describe("the TUI key bar", () => {
     press(r.target, "ctrl");
     expect(states).toEqual([false]);
     r.done();
+  });
+
+  it("any key pressed while the latch is armed clears it: only Ctrl+C keeps the copy-vs-interrupt rule (review nit)", () => {
+    let cleared = 0;
+    const sent: string[] = [];
+    const copy = vi.fn();
+    const picked = render({ onKey: (s) => sent.push(s), ctrl: true, onCtrl: () => cleared++, hasSelection: () => true, copySelection: copy });
+    press(picked.target, "esc");
+    expect(sent).toEqual(["\x1b"]);
+    expect(cleared).toBe(1);
+    // Ctrl+C is a control byte of its own: it copies/interrupts and never leaves the latch armed for the next letter.
+    press(picked.target, "ctrl-c");
+    expect(copy).toHaveBeenCalledTimes(1);
+    expect(cleared).toBe(2);
+    picked.done();
   });
 });
 

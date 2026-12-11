@@ -228,6 +228,10 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
    *  `create()` writes its settings before it puts the record in the map. */
   let reconciled = false;
   const creating = new Set<string>();
+  /** M3: sessions being deleted: a restart still awaiting a tmux probe/start re-checks this and leaves nothing behind. */
+  const deleting = new Set<string>();
+  /** The restart's answer after the session was deleted while it waited (nothing of it may survive). */
+  const deletedUnder = (): TuiManagerFailure => ({ code: "session_not_found", message: "the TUI session was deleted" });
   const sweepSettings = () => {
     if (!reconciled) return;
     try {
@@ -535,6 +539,8 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
   /** Starts the runtime: capture-pane seeds the ring before any live draw (Q6.7), then the Attach PTY and the FIFO reader.
    *  `capture`: the screen read by the caller before it touched the pane's pipe (the reconcile), else read here. */
   const startRuntime = async (rec: TuiRecord, capture?: string) => {
+    // A previous runtime still closing (its queued chunks arrive after markExited): it must not fan them out to tabs.
+    dropRuntime(rec);
     const holder = { rec };
     const runtime = wireRuntime(rec, holder);
     let screen = capture ?? "";
@@ -561,7 +567,8 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
     clearTimeout(rec.hookExitTimer);
     clearTimeout(rec.hookHealthTimer);
     clearTimeout(rec.transcriptTimer);
-    rec.hookExitTimer = rec.hookHealthTimer = rec.transcriptTimer = undefined;
+    clearTimeout(rec.cardTimer);
+    rec.hookExitTimer = rec.hookHealthTimer = rec.transcriptTimer = rec.cardTimer = undefined;
     for (const l of rec.listeners.values()) l.detach?.();
     rec.listeners.clear();
     rec.runtime?.close();
@@ -656,6 +663,7 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
     rec.poll = undefined;
     for (const l of rec.listeners.values()) l.detach?.();
     rec.listeners.clear();
+    // The runtime's queued FIFO chunks may still be read after close(): they land in the ring, never reach a tab (M3 review).
     runtime?.close();
     commit();
     // A SessionEnd already announced the exit; only the poll/hookless path broadcasts it.
@@ -1006,27 +1014,45 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
   };
 
   /** R15: the tmux session is killed even while running; the record, its settings and its FIFO go. The Claude Code
-   *  Transcript is never touched (C5). A failed kill keeps the record so the operator can try again. */
+   *  Transcript is never touched (C5). A failed kill keeps the whole live session (runtime, poll, listeners) so the
+   *  operator can try again: nothing is dropped before tmux is gone. */
   const remove = async (sessionId: string): Promise<TuiManagerFailure | undefined> => {
     const rec = record(sessionId);
     if (!rec) return { code: "session_not_found", message: `no TUI session ${sessionId}` };
-    // Stop the FIFO reader, the Attach PTY, the pollers and the listeners before tmux goes: no stale frames reach a tab.
-    dropRuntime(rec);
+    // A restart in flight is cancelled from here on: it re-checks the tombstone after each await (see `restart`).
+    deleting.add(sessionId);
     try {
       await adapter.killSessionQuiet(tmuxNameOf(sessionId));
     } catch (e) {
+      deleting.delete(sessionId);
       return { code: "delete_failed", message: String((e as { message?: string }).message ?? e) };
     }
     try {
+      // tmux is gone: no more frames can arrive for this session, and the record leaves the map before any cleanup.
+      dropRuntime(rec);
+      records.delete(sessionId);
+      commit();
+    } finally {
+      deleting.delete(sessionId);
+    }
+    // Best-effort cleanup of the files: a failure here (a locked FIFO) never fails or half-applies the delete.
+    try {
       rmSync(fifoPath(o.stateDir, sessionId), { force: true });
-    } catch {}
-    removeSettings(settingsFileOf(sessionId));
-    records.delete(sessionId);
-    commit();
+    } catch {
+      // A locked FIFO (or a folder left there) never fails the delete: the record is already gone (best-effort cleanup).
+    }
+    try {
+      removeSettings(settingsFileOf(sessionId));
+    } catch {
+      // Same for the settings file (best-effort cleanup; the operator can remove a leftover by hand).
+    }
     broadcast({ type: "sessions.changed", deleted: sessionId });
   };
 
   // ---- Restart (plan Q4) --------------------------------------------------------------------------------------------------
+
+  /** True once the session was deleted (its tombstone or its record removal): a restart still awaiting must not revive it. */
+  const goneNow = (sessionId: string) => deleting.has(sessionId) || !records.has(sessionId);
 
   const restart = async (sessionId: string, { fresh = false } = {}): Promise<{ session: SessionListItem } | TuiManagerFailure> => {
     if (closed) return { code: "tmux_failed", message: "the daemon is shutting down" };
@@ -1036,7 +1062,8 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
     if (!cwdOk(rec.cwd)) return { code: "cwd_not_allowed", message: `not a directory inside the allowlisted roots: ${rec.cwd}` };
     const bin = o.claudeBin?.();
     if (!bin || !existsSync(bin)) return { code: "claude_missing", message: `the Claude CLI at ${bin ?? "(unset)"} is missing` };
-    if (await adapter.missing()) return { code: "tmux_missing", message: "tmux is not installed; install it to run TUI sessions" };
+    if (await adapter.missing()) return goneNow(sessionId) ? deletedUnder() : { code: "tmux_missing", message: "tmux is not installed; install it to run TUI sessions" };
+    if (goneNow(sessionId)) return deletedUnder();
     // The resume target is transcript reality (Q5): the newest transcript within the floor wins (a `/clear` typed just
     // before the exit), else the stored id only when its file exists, else a fresh conversation.
     // At restart no CLI is alive for this pane, but an SDK sibling in the same folder may hold the newest transcript:
@@ -1053,6 +1080,7 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
       : fresh
         ? { claudeSessionId: randomUUID(), resumed: false as const, reason: "fresh" as const }
         : { claudeSessionId: rec.claudeSessionId, resumed: true as const, reason: "stored" as const };
+    if (goneNow(sessionId)) return deletedUnder();
     if (target.reason === "no-file") console.warn(`tui ${sessionId}: no transcript for the stored Claude Session ID; starting a new conversation`);
     const tmuxName = tmuxNameOf(sessionId);
     // Before anything touches the same-named tmux session: the old runtime (FIFO reader, Attach PTY, poll) is gone, so a
@@ -1072,6 +1100,11 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
         36,
         startCommand({ cwd: rec.cwd, claudeBin: bin, sessionId: target.claudeSessionId, resume: target.resumed ? target.claudeSessionId : undefined, ...(injected && { settingsFile: settingsFileOf(sessionId) }) }),
       );
+      // A delete ran while the tmux session was being started: kill it, leave no record, runtime, FIFO or settings behind.
+      if (goneNow(sessionId)) {
+        await adapter.killSessionQuiet(tmuxName).catch(() => {});
+        return deletedUnder();
+      }
     } catch (err) {
       return { code: (err as { code?: string }).code ?? "tmux_failed", message: String((err as { message?: string }).message ?? err) };
     }
@@ -1093,6 +1126,11 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
       rec.live = initialHookState();
       rec.hookExited = false;
       rec.hooks = injected ? "unknown" : "degraded";
+      if (goneNow(sessionId)) {
+        dropRuntime(rec);
+        await adapter.killSessionQuiet(tmuxName).catch(() => {});
+        return deletedUnder();
+      }
       if (fresh && !rec.userTitle) {
         rec.name = defaultName(rec.cwd);
         rec.titleAdopted = false;

@@ -364,9 +364,11 @@ export function createSend(app: App): SendSlice {
   // A model without auto support takes the draft out of auto mode, like the daemon does for a session.
   function changeDraft(d: StartOptions) {
     if (d.engine !== draft.engine) {
-      // Another Engine has its own models, modes and effort levels.
+      // Another Engine has its own models, modes and effort levels. The session mode (TUI / SDK) is not an Engine
+      // choice: an explicit SDK pick survives the switch (M3 review).
       const offered = modesFor(d.engine!, "default");
-      pick = { engine: d.engine, mode: pick.mode && offered.includes(pick.mode) ? pick.mode : undefined };
+      const sessionMode = d.sessionMode ?? pick.sessionMode;
+      pick = { engine: d.engine, mode: pick.mode && offered.includes(pick.mode) ? pick.mode : undefined, ...(sessionMode && { sessionMode }) };
       return;
     }
     const list = app.conn.modelsOf(draftEngine, draftProject);

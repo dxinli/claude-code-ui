@@ -407,7 +407,7 @@ describe("session search filters", () => {
     await wait();
     const options = () => [...document.querySelectorAll('[data-testid="search-suggestion"]')].map(txt);
     expect(options()[0]).toContain("@project");
-    for (let i = 0; i < 5 && !options().some((o) => o?.startsWith("@status")); i++) key(input, "ArrowDown");
+    for (let i = 0; i < 6 && !options().some((o) => o?.startsWith("@status")); i++) key(input, "ArrowDown");
     typeAt("@project=");
     await wait();
     expect(options()).toContain("web");
