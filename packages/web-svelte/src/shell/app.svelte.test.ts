@@ -3860,6 +3860,9 @@ describe("GH-430: panels on the new-session tab", () => {
   const panelShown = (id: string) => !!q(id) && !hiddenBy(q(id));
   const callsSince = (n: number, type: string) => sent.slice(n).filter((m) => m.type === type) as Record<string, unknown>[];
   const sendFirst = async (text: string) => {
+    // R16: a new session starts in the TUI mode; these tests cover the SDK create journey, so pick it explicitly.
+    el.querySelector<HTMLElement>('[data-testid="session-mode-sdk"]')?.click();
+    await settleDom();
     const box = newPrompt() as HTMLTextAreaElement;
     const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
     await act(async () => {
