@@ -442,15 +442,16 @@ export function createSessionFollow(host: FollowHost) {
       const h = host.hashId();
       intent.clear();
       // The hash Session of a page load is only shown, not opened by the user: a removed project stays removed.
-      // A TUI Session is never an SDK subscribe: the list (or the mode known at open) decides once it answered.
+      // Give a fast list answer one macrotask to name a TUI hash (it must never be SDK-subscribed); an SDK page-load
+      // link, whose list can be slow or never answer for a removed project, subscribes at once so its title can beat it.
       if (h && !views[h])
         settle.push(
-          refresh.then(() => {
-            // The list's listReplied already follows a live SDK hash Session: do not subscribe it twice.
+          (async () => {
+            await Promise.race([refresh, new Promise<void>((r) => setTimeout(r, 0))]);
             if (views[h] || requested.has(h)) return;
             if ((host.listed(h)?.mode ?? host.knownMode?.(h)) === "tui") return;
             return subscribe(h);
-          }),
+          })(),
         );
       // Shown Sessions at once; background views through a small queue.
       // A background view of a Session that is no longer live (idle, not live) is dropped, unless it is unread: the list does not follow it either.
