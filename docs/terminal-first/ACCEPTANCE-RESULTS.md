@@ -63,7 +63,7 @@ The session area is the deliberate exception (real terminal, C1); its typography
 ## Rebase rehearsal
 
 - `git fetch upstream`: upstream `main` had advanced by one commit, to `a4784a74` (`GH-1194: Quick compact on a cold cache compacts by default, at any context size`).
-- Local `main` was fast-forwarded to `upstream/main`, so `main == upstream/main` (`a4784a74`; 0 ahead, 0 behind).
+- Local `main` was fast-forwarded to `upstream/main` for this rehearsal. The fork's remote `main` (`origin/main`) already contains the two earlier docs PRs (PR #1 and PR #2) and is not rewritten; the upstream-advance check below is the throwaway rebase, and the integration branch keeps its history.
 - A throwaway worktree and branch (`GH-9-rebase-tmp`) was created from `feat/terminal-first`, then `git rebase upstream/main` was run: **29 commits replayed, no conflicts**.
 - On the rebased tree: `npm run typecheck` → **0 errors** (3,344 files checked; 20 warnings in 8 files, none errors); affected tests (`cold-cache`, `settings`, `aside-server`) → **102/102 passed** in 3 files.
 - Equivalence proof: the rebased tree differs from the working branch only by the upstream `GH-1194` commit (the same 9 files, +30/−19 as `git diff 8687905 a4784a74`); the fork's own diff file set (`git diff upstream/main...` name lists) is identical before and after the rebase.
