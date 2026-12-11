@@ -983,4 +983,12 @@ export default {
   "app.discussion.putBack": "Đưa tin nhắn của tôi về ô nhập",
   "app.discussion.switchTitle": "Kết thúc thảo luận ở câu trả lời kia trước?",
   "app.discussion.switchConfirm": "Kết thúc và bắt đầu",
+  // tui-session (M0)
+  "tui.mode": "TUI",
+  "tui.attached": "Đã kết nối",
+  "tui.closeTab": "Đóng tab",
+  "tui.createHint": "Phiên TUI đang khởi động — gõ vào terminal; tin nhắn đầu không được gửi.",
+  "tui.sessionMode": "Chế độ",
+  "tui.newSessionDefault": "TUI",
 } satisfies Partial<Messages>;
+
