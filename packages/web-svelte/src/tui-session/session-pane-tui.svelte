@@ -1,30 +1,44 @@
 <script lang="ts">
-  import type { SessionInfo, TuiAttachResult } from "@claude-ui/protocol";
+  import type { PermissionCard, SessionInfo, TuiAttachResult } from "@claude-ui/protocol";
   import { tuiTerminalId } from "@claude-ui/protocol";
   import type { ConnectionStatus } from "@web/client.ts";
   import type { Client } from "@/files/terminal-panel.types.ts";
   import { decodeTuiOutput } from "@web/tui-output.ts";
   import { inputParts } from "@web/terminal-panel-model.ts";
   import TerminalView from "@/lib/terminal-view.svelte";
+  import { phone } from "@/lib/runes/narrow.svelte";
+  import PermissionCardView from "./permission-card.svelte";
+  import SessionPaneTuiTranscript from "./session-pane-tui-transcript.svelte";
   import SessionPaneTuiHeader from "./session-pane-tui-header.svelte";
 
   /** One TUI Session's pane (DESIGN sections 3/11): the shared xterm view with the TUI wire callbacks. The
    *  Attach PTY is addressed as tui:<sessionId>; replay and live frames are base64, decoded before xterm.write
-   *  (raw bytes are not UTF-8, C8). Input and resize go out only from this focused tab (focusedOnly, C4). */
+   *  (raw bytes are not UTF-8, C8). Input and resize go out only from this focused tab (focusedOnly, C4).
+   *  M2 adds the display-only permission banner and the read-only transcript side panel; neither enters the
+   *  terminal path (C1/C2/C13). */
   interface Props {
     id: string;
     s: SessionInfo;
     client: Client;
     status: ConnectionStatus;
-    /** app.conn.tuiStates[s.id]: the state and the attached overlay (fed by tui.state broadcasts). */
-    tuiState: { state: "running" | "needs_input" | "idle" | "exited"; attached?: boolean; activity?: string } | undefined;
+    /** app.conn.tuiStates[s.id]: the state, activity, hook health and the attached overlay (fed by tui.state broadcasts). */
+    tuiState: { state: "running" | "needs_input" | "idle" | "exited"; attached?: boolean; activity?: string; hooks?: "ok" | "degraded" | "unknown" } | undefined;
+    /** The row title (the first human prompt once the transcript names it). */
+    title?: string;
+    /** app.conn.tuiCards[s.id]: the display-only permission card. */
+    card?: PermissionCard;
+    /** app.conn.transcriptTicks[s.id]: a transcript.changed refetch trigger. */
+    transcriptTick?: number;
     active: boolean;
     onCloseTab: () => void;
   }
-  let { id, s, client, status, tuiState, active, onCloseTab }: Props = $props();
-  const termId = s.terminalId || tuiTerminalId(s.id);
+  let { id, s, client, status, tuiState, title, card, transcriptTick = 0, active, onCloseTab }: Props = $props();
+  const termId = $derived(s.terminalId || tuiTerminalId(s.id));
+  const isPhone = phone();
   let error = $state<string | undefined>();
   let restarting = $state(false);
+  /** M2: the read-only transcript panel; on a phone it overlays the terminal. */
+  let transcriptOpen = $state(false);
   /** The attach sequence the view runs: bumped on the running frame so the same xterm resets and replays the restarted session. */
   let reattachTick = $state(0);
   let wasExited = $state(false);
@@ -75,29 +89,52 @@
 
 <SessionPaneTuiHeader
   session={s}
+  {title}
   state={tuiState?.state}
   attached={tuiState?.attached}
+  activity={tuiState?.activity}
+  hooks={tuiState?.hooks}
   {error}
+  transcriptOpen={transcriptOpen}
+  onToggleTranscript={() => (transcriptOpen = !transcriptOpen)}
   {restarting}
   onCloseTab={onCloseTab}
   onRestart={() => restart(false)}
   onRestartFresh={() => restart(true)}
 />
 
-<TerminalView
-  {status}
-  viewKey={s.id}
-  title={s.cwd}
-  cwd={s.cwd}
-  active={!!active}
-  focusShell={{ current: true }}
-  focusTick={0}
-  {reattachTick}
-  focusedOnly={true}
-  attach={attach}
-  subscribeOutput={subscribeOutput}
-  replay={replay}
-  input={sendInput}
-  resize={(cols, rows) => status === "connected" && client.request({ type: "terminal.resize", terminalId: termId, cols, rows }).catch(() => {})}
-  detach={() => client.request({ type: "tui.detach", sessionId: s.id }).catch(() => {})}
-/>
+<PermissionCardView card={card} />
+
+<div class="relative flex min-h-0 flex-1">
+  <div class="flex min-w-0 flex-1 flex-col">
+    <TerminalView
+      {status}
+      viewKey={s.id}
+      title={s.cwd}
+      cwd={s.cwd}
+      active={!!active}
+      focusShell={{ current: true }}
+      focusTick={0}
+      {reattachTick}
+      focusedOnly={true}
+      attach={attach}
+      subscribeOutput={subscribeOutput}
+      replay={replay}
+      input={sendInput}
+      resize={(cols, rows) => status === "connected" && client.request({ type: "terminal.resize", terminalId: termId, cols, rows }).catch(() => {})}
+      detach={() => client.request({ type: "tui.detach", sessionId: s.id }).catch(() => {})}
+    />
+  </div>
+  {#if transcriptOpen}
+    {#if isPhone.current}
+      <!-- Phone: the panel overlays the terminal, which keeps its size and input behind it. -->
+      <div class="absolute inset-0 z-10 flex bg-background" data-testid="tui-transcript-overlay">
+        <SessionPaneTuiTranscript {client} sessionId={s.id} tick={transcriptTick} />
+      </div>
+    {:else}
+      <div class="w-[420px] shrink-0 xl:w-[520px]">
+        <SessionPaneTuiTranscript {client} sessionId={s.id} tick={transcriptTick} />
+      </div>
+    {/if}
+  {/if}
+</div>

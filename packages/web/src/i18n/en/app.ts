@@ -992,4 +992,17 @@ export default {
   "tui.restart": "Restart",
   "tui.restartFresh": "New conversation",
   "tui.restarting": "Restarting…",
+  // tui-session (M2): the semantic side channel (Transcript + Hooks)
+  "tui.transcript": "Transcript",
+  "tui.transcript.unavailable": "Transcript unavailable; the terminal is unaffected.",
+  "tui.transcript.loading": "Loading transcript…",
+  "tui.transcript.loadOlder": "Load older",
+  "tui.transcript.images": "Images",
+  "tui.activityUnavailable": "Activity unavailable",
+  "tui.permission.title": "Permission request",
+  "tui.permission.answerInTerminal": "Answer in the terminal",
+  "tui.state.running": "Running",
+  "tui.state.needs_input": "Needs input",
+  "tui.state.idle": "Idle",
+  "tui.state.exited": "Exited",
 } as const;
