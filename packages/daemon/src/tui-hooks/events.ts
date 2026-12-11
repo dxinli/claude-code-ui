@@ -74,7 +74,10 @@ export function summarizeTool(tool: string, input: unknown): string {
 }
 
 /** A SessionEnd reason that means the pane is over: clear/resume continue the conversation in a new session. */
-export const isExitReason = (reason: string | undefined): boolean => reason !== "clear" && reason !== "resume";
+/** The known reasons that end the pane. `clear`/`resume` continue the conversation; a missing or future reason is not an
+ *  exit (a real exit still reaches the manager through the 500 ms pane_dead poll, the safety net). */
+const EXIT_REASONS = new Set(["prompt_input_exit", "logout", "other"]);
+export const isExitReason = (reason: string | undefined): boolean => reason !== undefined && EXIT_REASONS.has(reason);
 
 /** The parsed event, or undefined when `raw` is not a known hook payload. Never throws. */
 export function parseHook(raw: unknown): TuiHookEvent | undefined {

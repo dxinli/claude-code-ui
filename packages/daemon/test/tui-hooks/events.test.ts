@@ -66,9 +66,10 @@ describe("summarizeTool", () => {
 });
 
 describe("SessionEnd reasons", () => {
-  it("clear and resume are not exits; the rest are", () => {
+  it("only known exit reasons exit; clear, resume, missing and unknown do not (the poll is the safety net)", () => {
     expect(isExitReason("clear")).toBe(false);
     expect(isExitReason("resume")).toBe(false);
-    for (const r of ["prompt_input_exit", "logout", "other", undefined, "future"]) expect(isExitReason(r)).toBe(true);
+    for (const r of ["prompt_input_exit", "logout", "other"]) expect(isExitReason(r)).toBe(true);
+    for (const r of [undefined, "future"]) expect(isExitReason(r)).toBe(false);
   });
 });

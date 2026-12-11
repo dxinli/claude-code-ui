@@ -50,9 +50,11 @@ describe("timeline parts and title", () => {
   it("converts the human prompt, assistant text, tool call and result, oldest first", async () => {
     const reader = createTimelineReader({ mainOf });
     const page = await reader.page(ref(file), {});
-    expect(page.parts.map((p) => p.type)).toEqual(["user_text", "assistant_text", "tool_call", "tool_result"]);
-    expect((page.parts[0] as Extract<Part, { type: "user_text" }>).text).toContain("Please read the file");
+    // The injected <system-reminder> is part of the history now (only the TITLE skips it); it has images? no, text.
+    expect(page.parts.map((p) => p.type)).toEqual(["user_text", "user_text", "assistant_text", "tool_call", "tool_result"]);
+    expect(page.parts.some((p) => p.type === "user_text" && p.text.includes("Please read the file"))).toBe(true);
     expect(page.older).toBeUndefined();
+    expect(page.transcriptId).toBe("id");
   });
 
   it("takes the title from the first non-empty human prompt, first line, capped at 80", async () => {
@@ -62,6 +64,8 @@ describe("timeline parts and title", () => {
     expect(await reader.title(ref(long))).toBe("a".repeat(80));
     const onlyCommand = write("cmd.jsonl", [userText("u1", "/clear"), userText("u2", "<command-name>/ship</command-name>")]);
     expect(await reader.title(ref(onlyCommand))).toBeUndefined();
+    // The command/system texts still render in the panel; only the title source skips them.
+    expect((await reader.page(ref(onlyCommand), {})).parts).toHaveLength(2);
   });
 
   it("serves a /clear continuation file's own title and parts", async () => {
@@ -70,12 +74,23 @@ describe("timeline parts and title", () => {
     expect(await reader.title(ref(next))).toBe("a fresh question");
   });
 
-  it("returns an empty page and no title for a missing or unreadable file (never throws)", async () => {
+  it("returns an empty page and no title for a missing or unreadable file (never throws), and retries a failed read", async () => {
     const reader = createTimelineReader({ mainOf });
-    expect(await reader.page(ref(join(dir, "gone.jsonl")), {})).toEqual({ parts: [] });
+    expect(await reader.page(ref(join(dir, "gone.jsonl")), {})).toEqual({ parts: [], transcriptId: "id" });
     expect(await reader.title(ref(join(dir, "gone.jsonl")))).toBeUndefined();
     const broken = createTimelineReader({ mainOf: async () => Promise.reject(new Error("boom")) });
-    expect(await broken.page(ref(file), {})).toEqual({ parts: [] });
+    expect(await broken.page(ref(file), {})).toEqual({ parts: [], transcriptId: "id" });
+    // A failed read must not be cached as an empty transcript: the next page retries and succeeds.
+    let calls = 0;
+    const flaky = createTimelineReader({
+      mainOf: async (r) => {
+        calls++;
+        if (calls === 1) throw new Error("boom");
+        return mainOf(r);
+      },
+    });
+    expect((await flaky.page(ref(file), {})).parts).toEqual([]);
+    expect((await flaky.page(ref(file), {})).parts.length).toBeGreaterThan(0);
   });
 
   it("keeps images as data URLs and omits oversized ones and large tool-result media", async () => {

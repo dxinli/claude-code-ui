@@ -1036,8 +1036,9 @@ export type TuiRestartResult = { session: SessionInfo & { mode: "tui"; terminalI
 export type TuiAttachResult = { sessionId: string; terminalId: string; scrollback: string };
 /** tui.transcript: `parts` whole converted parts, oldest first; `older`: the id of the oldest part in this page, absent at
  *  the start (the next request's `before`); `title`: the title derived from the first human prompt, absent when none or
- *  unreadable. Errors: `session_not_found`, `bad_request` (see the tui.transcript comment). */
-export type TuiTranscriptResult = { parts: Part[]; older?: string; title?: string };
+ *  unreadable; `transcriptId`: the Claude Session ID of the file read (a `/clear` changes it, so the panel resets instead of
+ *  merging two conversations). Errors: `session_not_found`, `bad_request` (see the tui.transcript comment). */
+export type TuiTranscriptResult = { parts: Part[]; older?: string; title?: string; transcriptId?: string };
 /** tui.transcript's default page size, and its clamp. */
 export const TUI_TRANSCRIPT_PARTS = 100;
 export const TUI_TRANSCRIPT_PARTS_MAX = 300;

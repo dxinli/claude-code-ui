@@ -32,23 +32,34 @@ const accept = (res: ServerResponse) => {
 export function createHookEndpoint({ hook, sameMachine, log, now = Date.now }: HookEndpointOptions): HookEndpoint {
   let lastRejectAt = 0;
   let lastReason = "";
-  /** One redacted warning per minute per reason: a scanner must not be able to fill the log. */
-  const reject = (res: ServerResponse, status: number, reason: string) => {
+  /** One redacted warning per minute per reason: a scanner must not be able to fill the log. The body (if any) is
+   *  discarded, not parsed, and the socket closes only after the response is flushed: destroying before `finish` sends
+   *  ECONNRESET to the client instead of the status (the review reproduced that race). */
+  const reject = (req: IncomingMessage, res: ServerResponse, status: number, reason: string, headers: Record<string, string> = {}) => {
+    if (res.headersSent) return;
     const at = now();
     if (reason !== lastReason || at - lastRejectAt >= 60_000) {
       lastReason = reason;
       lastRejectAt = at;
       log?.(`tui hook rejected (${reason})`);
     }
-    res.writeHead(status).end();
+    res.writeHead(status, { connection: "close", ...headers });
+    res.end();
+    req.resume();
+    const close = () => {
+      try {
+        req.socket?.destroy();
+      } catch {}
+    };
+    res.once("finish", close);
+    res.once("close", close);
   };
 
   /** The bounded body read: the cap is checked on Content-Length and while streaming; the body is never JSON-logged. */
   const readBody = (req: IncomingMessage, res: ServerResponse, done: (body: Buffer | undefined) => void) => {
     const declared = Number(req.headers["content-length"]);
     if (Number.isFinite(declared) && declared > MAX_HOOK_BODY_BYTES) {
-      reject(res, 413, "body too large");
-      req.destroy();
+      reject(req, res, 413, "body too large");
       return;
     }
     const chunks: Buffer[] = [];
@@ -59,8 +70,8 @@ export function createHookEndpoint({ hook, sameMachine, log, now = Date.now }: H
       size += chunk.length;
       if (size > MAX_HOOK_BODY_BYTES) {
         finished = true;
-        reject(res, 413, "body too large");
-        req.destroy();
+        chunks.length = 0;
+        reject(req, res, 413, "body too large");
         return;
       }
       chunks.push(chunk);
@@ -70,7 +81,7 @@ export function createHookEndpoint({ hook, sameMachine, log, now = Date.now }: H
     });
     req.on("error", () => {
       finished = true;
-      res.destroy();
+      if (!res.headersSent) res.destroy();
     });
   };
 
@@ -83,20 +94,19 @@ export function createHookEndpoint({ hook, sameMachine, log, now = Date.now }: H
       return true;
     }
     // Only this machine may reach the endpoint; a browser-shaped request is refused even on loopback (the CLI sends
-    // neither header). The body is not read for a refused request.
+    // neither header). A forwarding proxy can rewrite Host, so its headers are refused too.
     if (!sameMachine(req)) {
-      reject(res, 403, "not loopback");
-      req.destroy();
+      reject(req, res, 403, "not loopback");
       return true;
     }
-    if (req.headers.origin !== undefined || req.headers["sec-fetch-site"] !== undefined) {
-      reject(res, 403, "browser request");
-      req.destroy();
+    const forwarded = ["x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "forwarded"].some((h) => req.headers[h] !== undefined);
+    if (req.headers.origin !== undefined || req.headers["sec-fetch-site"] !== undefined || forwarded) {
+      reject(req, res, 403, "browser request");
       return true;
     }
     const m = HOOK_PATH.exec(rawPath);
     if (!m) {
-      reject(res, 404, "bad path");
+      reject(req, res, 404, "bad path");
       return true;
     }
     const [, sessionId, token] = m as unknown as [string, string, string];
@@ -106,13 +116,13 @@ export function createHookEndpoint({ hook, sameMachine, log, now = Date.now }: H
       try {
         payload = JSON.parse(body.toString("utf8"));
       } catch {
-        reject(res, 400, "invalid JSON");
+        reject(req, res, 400, "invalid JSON");
         return;
       }
       try {
         const result = hook(sessionId, token, payload);
-        if (result === "not_found") return reject(res, 404, "unknown session");
-        if (result === "unauthorized") return reject(res, 401, "bad token");
+        if (result === "not_found") return reject(req, res, 404, "unknown session");
+        if (result === "unauthorized") return reject(req, res, 401, "bad token");
         accept(res);
       } catch {
         // A valid token must never fail the CLI: answer 200 even if the manager's handler unexpectedly threw.

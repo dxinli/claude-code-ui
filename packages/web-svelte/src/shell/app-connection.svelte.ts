@@ -181,7 +181,7 @@ export function createConn(app: App): ConnSlice {
     // exited row shows Restart without waiting for a tui.state frame (reconcile broadcasts none per record). A later
     // broadcast still wins; the attached/activity overlay is kept.
     for (const s of sessions) {
-      if (s.mode !== "tui" || (s.tuiState !== "running" && s.tuiState !== "exited")) continue;
+      if (s.mode !== "tui" || s.tuiState === undefined) continue;
       tuiStates[s.id] = { ...tuiStates[s.id], state: s.tuiState };
     }
     projects = listedProjects;
@@ -350,7 +350,14 @@ export function createConn(app: App): ConnSlice {
       // TUI Session broadcasts (ticket #4 wire surface): state, the display-only card, transcript changes.
       onTui: (m) => {
         if (m.type === "tui.state") {
-          tuiStates[m.sessionId] = { state: m.state, attached: m.attached, activity: m.activity, hooks: m.hooks };
+          // Merge: an older daemon's hook frames may omit `attached`; the badge must not disappear when they do.
+          const prev = tuiStates[m.sessionId];
+          tuiStates[m.sessionId] = {
+            state: m.state,
+            attached: m.attached ?? prev?.attached,
+            activity: m.activity,
+            hooks: m.hooks,
+          };
           // needs_input -> exited closes the card even if its resolved frame raced or was lost.
           if (m.state === "exited" && tuiCards[m.sessionId]) {
             const { [m.sessionId]: _closed, ...rest } = tuiCards;
