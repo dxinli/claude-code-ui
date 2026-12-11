@@ -73,6 +73,23 @@ describe("TuiRingBuffer keeps its bytes within the cap, cut at safe boundaries",
     const r = new TuiRingBuffer(cap);
     expect(r.snapshot()).toEqual(Buffer.alloc(0));
   });
+
+  it("append copies the chunk: a reused FIFO read buffer cannot rewrite the replay", () => {
+    const r = new TuiRingBuffer(cap);
+    const reused = Buffer.from("first\n");
+    r.append(reused);
+    reused.write("XXXXX\n"); // the next poll overwrites its 64 KiB buffer
+    expect(r.snapshot().toString()).toBe("first\n");
+  });
+
+  it("stays bounded and keeps the newest bytes across many appends at the cap", () => {
+    const r = new TuiRingBuffer(64);
+    for (let i = 0; i < 1000; i++) r.append(Buffer.from(`line-${i}\n`));
+    const out = r.snapshot();
+    expect(out.length).toBeLessThanOrEqual(64);
+    expect(out.toString()).toContain("line-999");
+    expect(out.toString()).not.toContain("line-0\n");
+  });
 });
 
 describe("splitFrames cuts frames at safe boundaries within the raw frame limit", () => {

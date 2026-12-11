@@ -8,6 +8,7 @@ import { shellEnv } from "../terminals.ts";
 import { open, type PtyMaster, stop as stopQueue } from "../terminals.ts";
 import { createFifoSource, type FifoSource } from "./fifo.ts";
 import { MAX_RAW_FRAME_BYTES, TuiRingBuffer } from "./ring-buffer.ts";
+import { tuiLog, tuiWarn } from "../tui-log.ts";
 
 /** Initial Attach PTY size (tui.create carries no size; the first browser resize corrects it, C4). */
 export const TUI_INITIAL_COLS = 120;
@@ -34,6 +35,8 @@ export type TuiRuntimeOptions = {
   schedule?: (fn: () => void, ms: number) => NodeJS.Timeout;
   /** tmux still holds the session after the Attach PTY died (its respawn policy, Q2). */
   hasSession?: (name: string) => Promise<boolean>;
+  /** Re-establishes the pipe-pane writer after the FIFO reader ended (the manager re-runs pipe-pane, A6). */
+  repairFifo?: () => Promise<void>;
   onState?: (state: "running" | "exited", detail?: string) => void;
 };
 
@@ -90,7 +93,7 @@ export function createTuiRuntime(o: TuiRuntimeOptions): TuiRuntime {
   };
   let pty: IPty | undefined;
   let source: FifoSource | undefined;
-  let outputDegraded = false;
+  let fifoRetried = false;
   let respawned = false;
   let closed = false;
   const listeners = new Set<Listener>();
@@ -128,11 +131,15 @@ export function createTuiRuntime(o: TuiRuntimeOptions): TuiRuntime {
     } catch {
       return outputExited();
     }
+    tuiLog("pty.respawn", { session: o.sessionId });
     startAttachPty();
   };
 
-  /** The Attach PTY's unexpected end: one respawn while tmux holds the session, then exited (Q2). */
-  const onAttachExit = () => void respawn();
+  /** The Attach PTY's unexpected end: one respawn while tmux holds the session, then exited (Q2, A6). */
+  const onAttachExit = (code: number | undefined) => {
+    tuiWarn("pty.exit", { session: o.sessionId, code: code ?? "unknown" });
+    void respawn();
+  };
 
   const startAttachPty = () => {
     pty = spawnPty(o.attachArgv[0]!, o.attachArgv.slice(1), {
@@ -149,27 +156,56 @@ export function createTuiRuntime(o: TuiRuntimeOptions): TuiRuntime {
     // a respawn after the session was closed already: kill it at once, the runtime is gone.
     // A tmux client must keep consuming its own redraw stream: drained, never forwarded (C2).
     pty.onData(() => {});
-    pty.onExit(onAttachExit);
+    pty.onExit((event) => {
+      // node-pty reports `{ exitCode }`; the tests' fake seam hands the code itself.
+      const code = typeof event === "number" ? (event as number) : (event as { exitCode?: number }).exitCode;
+      onAttachExit(code);
+    });
   };
 
   const outputExited = () => {
     o.onState?.("exited");
   };
 
+  /** One FIFO reader; `start` opens `<fifoPath>` and streams it into the ring. */
+  const startFifo = () => {
+    source = makeSource(o.fifoPath);
+    source.start(
+      (chunk) => ((ring.append(chunk), (staging = Buffer.concat([staging, chunk])), emit())),
+      (why) => onFifoEnd(why),
+    );
+  };
+
+  /** FIFO loss (A6): re-establish the writer once and re-open the reader; a second loss is the session's exit. */
+  const onFifoEnd = (why: string) => {
+    if (closed) return;
+    source?.stop();
+    source = undefined;
+    if (fifoRetried) {
+      tuiWarn("fifo.lost", { session: o.sessionId, reason: why, fatal: true });
+      outputExited();
+      return;
+    }
+    fifoRetried = true;
+    tuiWarn("fifo.reconnect", { session: o.sessionId, reason: why });
+    void (async () => {
+      try {
+        await o.repairFifo?.();
+      } catch {
+        if (!closed) {
+          tuiWarn("fifo.reconnect_failed", { session: o.sessionId });
+          outputExited();
+        }
+        return;
+      }
+      if (!closed) startFifo();
+    })();
+  };
+
   return {
     start() {
       startAttachPty();
-      source = makeSource(o.fifoPath);
-      source.start(
-        (chunk) => ((ring.append(chunk), (staging = Buffer.concat([staging, chunk])), emit())),
-        (why) => {
-          // FIFO loss in M0: log once, stop the reader, keep tmux and the ring (the one-reconnect policy is M1).
-          if (!outputDegraded) {
-            outputDegraded = true;
-            console.warn(`tui ${o.sessionId}: Live Output FIFO ended (${why}); streaming degraded until reattach`);
-          }
-        },
-      );
+      startFifo();
     },
     seedRing,
     attach(onOutput, backlog) {

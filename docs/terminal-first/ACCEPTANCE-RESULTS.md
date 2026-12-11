@@ -98,3 +98,101 @@ Stored in the operator's notes workspace, not committed:
 - `terminal-first/GH-9-evidence/diff-results.json` — per-pair pixel counts, masks, bounding boxes; `diff-*.png` overlays.
 - `terminal-first/GH-9-evidence/checks/p1-checks.json` — the P1 checklist with pass/fail and evidence text.
 - The capture/diff scripts and daemon logs are throwaway files outside the repository; they are not needed to reproduce the results with the committed matrix description.
+
+# Acceptance results — M5 performance, security, and operations hardening
+
+- **Date:** 2026-12-12
+- **Code under test:** `GH-10-m5-hardening`, based on `feat/terminal-first` at `9e51712a` (M4). The tests and the perf harness are in this change.
+- **Environment:** WSL2 Linux `6.6.87.2-microsoft-standard-WSL2` on x86-64; AMD Ryzen 7 8745H (16 cores, 19.5 GB RAM); Node `24.22.2`; npm `11.19.1`; Playwright `1.64.1` driving Chromium `159.0.8154.6` (headless, the installed `chromium-1255` via `executablePath`, because the pinned download was unavailable — the same workaround as M4).
+- **Isolation:** the perf harness and every test run use a unique loopback port, throwaway `XDG_CONFIG_HOME`/`XDG_CACHE_HOME`/`CLAUDE_CONFIG_DIR`, a throwaway project root, and a private tmux socket under the throwaway state dir. `ANTHROPIC_API_KEY`/`ANTHROPIC_AUTH_TOKEN` are unset. No real `claude` runs anywhere: the perf pane runs `packages/e2e/perf/fake-tui.mjs` through `CLAUDE_UI_CLAUDE_BIN`, and the unit/integration tests use the fake tmux/PTY/FIFO seams (C11). Every daemon, browser and private tmux server was stopped at the end.
+
+## Q1 — latency (A3)
+
+**Method.** `packages/e2e/perf/tui-budgets.ts` starts an isolated daemon, creates one TUI Session with the fake TUI (24×80 full-frame redraw), then drives the real web app in Chromium. A TCP proxy in front of the daemon adds **15 ms one-way latency**; the measured request RTT is **34.3 ms p50**, i.e. the Tailscale-class 30–50 ms band. Three runs; each run measures 40 typed keys with the 30 fps redraw paused (Q1) and again under the 30 fps load, ~8 s of frames for output-to-paint, then 3 reconnects and 3 reload replays. Numbers below are the median of the 3 runs; "worst" is across the 3 runs.
+
+| Budget | Limit | Measured (Tailscale-class, RTT 34.3 ms) | Result |
+|---|---|---|---|
+| key-to-echo p95 (redraw paused) | ≤ 50 ms | **42.6 ms** (p50 38.4 ms) | PASS |
+| key-to-echo p95 (under 24×80 @ 30 fps) | ≤ 50 ms | **43.9 ms** | PASS |
+| output-to-paint p95 | ≤ 100 ms | **20.6 ms** (p50 12.2 ms) | PASS |
+| reconnect (network restored → connected + new frame) | ≤ 2 s | **67.3 ms worst** | PASS |
+| replay first screen (attach → first painted screen) | ≤ 500 ms | **323.6 ms worst** (median 313.2 ms) | PASS |
+| long tasks (> 50 ms) during the runs | none sustained | **0** (max 0 ms) | PASS |
+
+Key-to-echo is measured from the page `keydown` to the echo frame *received* by the page (transport); painting is the separate output-to-paint budget. A calibration without the browser (input on a harness socket → echo) was **36.1 ms p50** on the same path, so the browser adds ~6.5 ms. The `TCP_NODELAY` setting on both proxy legs matters: with Nagle + a delayed ACK the page saw ~75 ms p95 while the harness saw ~40 ms, an artifact of the loopback proxy rather than the product.
+
+**Local run** (same hardware/browser, no injected latency; measured request RTT 3.4 ms):
+
+| Budget | Limit | Local |
+|---|---|---|
+| key-to-echo p95 | ≤ 50 ms | **12.2 ms** (p50 8.4 ms; 20.0 ms under 30 fps) |
+| output-to-paint p95 | ≤ 100 ms | **22.0 ms** (p50 14.5 ms) |
+| reconnect worst | ≤ 2 s | **38.0 ms** |
+| replay first screen worst | ≤ 500 ms | **312.6 ms** |
+
+## Q2 — throughput and memory (A3)
+
+10 minutes of continuous **24×80 @ 30 fps** full-frame output in the same isolated setup under the 15 ms one-way proxy. Samples every 15 s: daemon RSS (`process.memoryUsage().rss`, the daemon runs in the harness process, so this also includes the harness's small bookkeeping), browser JS heap/nodes/listeners (CDP `Performance.getMetrics`), frames received, and long tasks. The steady-state baseline is the sample at 60 s (the first 15 s interval includes page warm-up); the final sample is at 603.7 s.
+
+| Measure | Baseline (60 s) | Final (603.7 s) | Growth | Limit | Result |
+|---|---|---|---|---|---|
+| Browser JS heap | 14.3 MB | 13.2 MB | **−7.7%** | no sustained > 10% | PASS |
+| Daemon+wrapper RSS | 370.6 MB | 390.8 MB | **+5.5%** | ≤ 10% | PASS |
+| DOM nodes / JS listeners | 5,739 / 275 | 6,053 / 275 | stable | — | PASS |
+| Frames received / output bytes | 1,820 / 5.96 MB | 18,215 / 59.67 MB | 18,215 frames ≈ **30.4 fps** | no dropped stream | PASS |
+| Long tasks (> 50 ms) | 0 | 0 | 0 | none sustained | PASS |
+
+**Implementation hardening found by this trace.** Two allocation hot spots were fixed so RSS stays flat rather than climbing on garbage alone:
+- `fifo.ts` reuses one 64 KiB read buffer per FIFO source instead of allocating a fresh one every 5 ms (12.8 MB/s of garbage at idle); `onChunk` consumers copy.
+- `TuiRingBuffer` keeps an array of owned chunks and concatenates only in `snapshot()`; the old append copied the whole 1 MiB ring on every FIFO poll once full. `append` also copies the incoming chunk, because the FIFO reader now reuses its buffer (a regression test pins this).
+
+The 30 fps figure comes from 18,215 `TICK` frames over 600 s (≈30.36 fps; the fake drops a frame only when the pane is behind).
+
+## Renderer decision (ADR-0005)
+
+**DOM renderer kept; `@xterm/addon-webgl` was not added.** The addon is not in the lockfile, and a targeted install (`npm install --save-exact @xterm/addon-webgl@0.19.0 -w @claude-ui/web-svelte`) was refused by the environment's permission classifier because the brief fixes dependency management to `npm ci` only. Per the brief ("if it cannot be added cleanly, keep the DOM renderer and record why") the DOM renderer remains. This is not a measured loss: with the DOM renderer the session-area output-to-paint p95 is **20.6 ms** under the 24×80 @ 30 fps load, comfortably inside the 100 ms budget, and the 10-minute trace shows no sustained memory growth (above). The comparison "with WebGL" is not available in this environment; a future change that adds the addon must verify `npm ls @anthropic-ai/claude-agent-sdk @pierre/diffs` still reports the pinned `0.3.285` / `1.5.1`.
+
+## Resize arbitration (C4, A7 step 2)
+
+`packages/web/src/resize-throttle.ts` coalesces ResizeObserver calls into one `terminal.resize` per 50 ms window and keeps **the last size**. The TUI pane cancels a queued size as soon as its tab becomes inactive or the pane unmounts, so a hidden tab never writes a size. Tests: `packages/web/src/resize-throttle.test.ts` (storm → one send of the last size; a later window sends again; cancel drops the pending size; invalid sizes rejected) and `packages/web-svelte/src/tui-session/session-pane-tui.svelte.test.ts` ("a resize storm sends one size: the last one"; "a size queued before the tab was hidden is never sent").
+
+## A5 — security matrix
+
+| Check | Evidence | Result |
+|---|---|---|
+| Forged Origin on the WebSocket (foreign, wrong port, `null`), even with the valid token | `tui-security-a5.test.ts` (real daemon, `unexpected-response` status) | 403 PASS |
+| Forged Origin on the HTTP hook endpoint | `tui-security-a5.test.ts` + `tui-hooks/endpoint.test.ts` | 403 PASS |
+| Hook endpoint: non-loopback Host from a loopback peer, proxy `Forwarded`/`X-Forwarded-*`, browser `Sec-Fetch-Site` | `tui-hooks/endpoint.test.ts` | 403 PASS |
+| Hook endpoint: unknown session (404), bad token (401), malformed path (404), non-POST (405) | `tui-hooks/endpoint.test.ts` | PASS |
+| Hook body: > 512 KiB by `Content-Length` and while streaming chunked (413), invalid JSON (400) | `tui-hooks/endpoint.test.ts` | PASS |
+| cwd traversal: outside root, `..` escapes, symlink resolving outside the roots | `tui-security-a5.test.ts` through the real `tui.create` gate | `cwd_not_allowed` PASS |
+| Command injection through the start command (folder name, session id, binary path with quotes/`$()`/backticks) | `tui-security-a5.test.ts`: the generated command runs in a real `/bin/sh`; no marker file; quote unit cases in `quote.test.ts` | PASS |
+| tmux/shell argv boundary (the worst-case cwd is one argv element; no extra words) | `tui-security-a5.test.ts` with the recording `TmuxAdapter` runner | PASS |
+| Logs carry no token/hook body/typed input | `tui-hooks/endpoint.test.ts` (path/token/body absent) + `tui-security-a5.test.ts` (permission hook with a secret command; only `event=` fields) | PASS |
+| No new inline scripts; CSP intact | `tui-security-a5.test.ts`: `index.html` has one external `type="module"` script and no inline handler; `APP_CSP` keeps `script-src 'self' 'wasm-unsafe-eval'` (no `unsafe-inline`/`unsafe-eval`), `object-src 'none'`, `frame-ancestors 'none'`; the existing static/CSP tests still pass | PASS |
+
+The existing daemon origin tests (`server.test.ts` › "WebSocket auth and origin check" and "origin rules" for `/media` and `/artifact`) cover the remaining HTTP origin cases and were not duplicated.
+
+## Fail-fast and operations (A6, R10, Q8)
+
+- **Port conflict:** `packages/daemon/src/port-conflict.ts` maps `EADDRINUSE` on `server.listen` to one message with the platform's check commands (`ss`/`lsof`, `netstat`/`Get-NetTCPConnection`, macOS `lsof`), the WSL mirrored-networking hint (`netstat` in PowerShell, `networkingMode=nat` + `wsl --shutdown`), and `claude-ui --port <n>`; the daemon exits 1 instead of printing a stack trace. Wired in `main.ts`; unit-tested in `port-conflict.test.ts`.
+- **tmux missing:** `tmux_missing` now carries the per-package-manager install command (`apt`/`dnf`/`pacman`/`brew`); asserted in `tmux.test.ts`, surfaced unchanged for create and restart. There is no silent no-tmux fallback (C12).
+- **FIFO loss:** the runtime re-establishes the pipe-pane writer and re-opens the reader **once**; a second loss marks the session `exited`. A repair failure exits instead of streaming blind. Tested in `runtime.test.ts` (reconnect once, a live chunk still reaches a listener, second loss exits; failed repair exits). Manager wiring re-runs `ensureFifo` + `pipe-pane`.
+- **Attach PTY death:** existing one-respawn policy retained and now logs the exit; the second death exits (existing `runtime.test.ts`).
+- **Dead tombstones:** recorded with the exit code, killed, and their stale FIFO removed; the dead-tombstone reconcile test now asserts the FIFO is gone. Stale `exited` rows older than 7 days are pruned (existing test).
+- **Partial FIFO sweep:** pruned and `gone` rows also remove their FIFO; restart/create recreates it.
+- **Structured logs:** `packages/daemon/src/tui-log.ts` emits `tui event=<name> key=value …` for `session.created`, `state` transitions (with `previous`), `attach`/`detach` (with listener count), `reconnect`, `pty.respawn`, `pty.exit` (exit code), `fifo.reconnect`/`fifo.lost`, `hook.rejected` (redacted reason), `tombstone.cleaned`, and adoption. Values are explicitly chosen (never a token/body/input) and quotes/escapes whitespace. Format is unit-tested in `tui-log.test.ts`; redaction is asserted in the security matrix.
+- **Ops doc:** `docs/terminal-first/OPS.md` covers the trust/isolation warning, the systemd user unit + `loginctl enable-linger`, upgrade steps (`claude-ui update`, `npm ci` only, pinned dependency check), `claude` version display/update (`CLAUDE_UI_CLAUDE_BIN` or the SDK-bundled CLI), 0600/0700 config/state files with a verification command, log fields/aggregations, and troubleshooting for the port, tmux, FIFO/PTY and hook cases.
+- **Optional leftovers:** `tui.media` was not added — the transcript timeline already turns images beyond the inline/budget caps into typed `omittedImage` markers (`tui-hooks/timeline.ts`). Tail-based transcript paging is already the `tui.transcript` `before`/`limit` contract from M2. The FIFO sweep above was cheap and is included.
+
+## Full suite (release-style)
+
+- `npm run typecheck`: **0 errors** (svelte-check: 3,331 files; 20 warnings in 8 files, all pre-existing); the six TypeScript workspaces and `docs/site` pass. Exit 0.
+- `npm test` (full Vitest run, release-style): **605 test files passed; 11,130 tests passed, 8 skipped, 2 todo (11,140 total); 0 failed; 339.46 s**. Exit 0.
+- The first full run caught one existing test that assumed an immediate resize send (`tui-tabs-persist.svelte.test.ts`); it now waits out the 50 ms window and passes. No product code changed for it.
+- New tests: `resize-throttle.test.ts` (user-visible), `port-conflict.test.ts` (user-visible), `tui-log.test.ts` (contract), `tui-security-a5.test.ts` (user-visible + contract), plus additions to `runtime.test.ts`, `ring-buffer.test.ts`, `tmux.test.ts`, `manager-reconcile.test.ts`, `session-pane-tui.svelte.test.ts` and `tui-tabs-persist.svelte.test.ts`. Risks covered: resize storms/hidden tabs (C4), forged Origin/cwd/symlink/injection/log/CSP (A5), fail-fast copy (R10/A6), log shape (Q8), FIFO recovery and buffer reuse (A6/Q2).
+
+## Evidence and residual risks
+
+- Raw perf JSON (three runs, per-sample memory trace, browser/CDP metrics, calibration, hardware/network) is kept **outside** the repository under the operator's throwaway report dir for this run; the committed harness reproduces it with `--report-dir`. No hostname, token, home path or personal data is in the results.
+- **Residual risks:** (1) the Q1/Q2 numbers come from one WSL2 host with software rendering and a synthetic TUI; a real Claude TUI, a GPU-backed browser, a phone and a real Tailscale path can differ. (2) The session-area p95 has no pre-M5 baseline, so the ">10% regression blocks merges" gate is documented but has no historical comparator; the harness is the baseline from here. (3) WebGL was not evaluated (dependency install blocked); the DOM renderer met the budgets under this load. (4) The hook endpoint's non-loopback **peer** case is exercised through the `sameMachine` seam (a real non-loopback peer needs a second interface); the Host/forwarded-header/browser-header cases run over a real socket. (5) `sweepFifo` on a `gone` row assumes a temporarily unreachable tmux server also has no live writer; restart recreates the FIFO, so the failure mode is a lost pipe until restart, not a lost session.

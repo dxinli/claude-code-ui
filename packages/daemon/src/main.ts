@@ -33,6 +33,7 @@ import { readProcessTable, watchChain, wrapperChain } from "./ancestors.ts";
 import { startServe, tailscalePreflight } from "./tailscale.ts";
 import { askUpdate, isWsl, runClient, updateLiveHub } from "./ctl/commands.ts";
 import { openApp } from "./pwa-launch.ts";
+import { handleListenError } from "./port-conflict.ts";
 import { pidAlive, readToken, tokenPath } from "./ctl/connect.ts";
 import { retireAttachHub } from "./ctl/retire.ts";
 import { claimDaemonFile, readDaemonFile } from "./ctl/daemon-file.ts";
@@ -285,6 +286,11 @@ const attachOwned = new Promise<boolean>((resolve) => {
   claim(1);
 });
 // The Aside leftover probe of other daemons connects to 127.0.0.1: keep binding 127.0.0.1 or 0.0.0.0, never another address.
+// R10/A6: a taken port is a fail-fast with the platform's check commands and the WSL mirror hint, never a bare stack trace.
+server.on("error", (err) => {
+  if (handleListenError(err, { port, platform: process.platform, wsl: isWsl, lan, report: (line) => console.error(line), exit: (code) => process.exit(code) })) return;
+  throw err;
+});
 server.listen(port, lan ? "0.0.0.0" : "127.0.0.1", async () => {
   // Where this daemon listens, for the client commands (no token in it); gone with the process.
   const dir = configDir();

@@ -141,7 +141,7 @@ it("logs only redacted reasons: never the path, token or body", async () => {
   await request(PATH, { headers: { origin: "http://evil.example" }, body: JSON.stringify({ secret: "body-secret" }) });
   await request(`/api/hooks/${SESSION}/bad`, { body: "{}" });
   const all = logs.join("\n");
-  expect(all).toContain("tui hook rejected");
+  expect(all).toContain("event=hook.rejected");
   expect(all).not.toContain(TOKEN);
   expect(all).not.toContain(SESSION);
   expect(all).not.toContain("body-secret");

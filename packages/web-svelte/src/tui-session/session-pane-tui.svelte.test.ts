@@ -114,6 +114,8 @@ const fakeClient = (transcript: { parts: unknown[]; older?: string; title?: stri
 };
 
 const flush = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
+/** Past the pane's 50 ms resize window (C4). */
+const resizeWindow = () => act(async () => void (await new Promise((r) => setTimeout(r, 60))));
 const render = (
   client: ReturnType<typeof fakeClient>,
   status: "connected" | "reconnecting" = "connected",
@@ -195,15 +197,40 @@ it("resize goes out only while the tab is active (focusedOnly, C4)", async () =>
   await render(c, "connected", true);
   await flush();
   xterm.all[0]!.resize?.({ cols: 100, rows: 40 });
-  await settle();
+  await resizeWindow();
   expect(c.sent()).toEqual([expect.objectContaining({ type: "terminal.resize", terminalId: "tui:tui-s1", cols: 100, rows: 40 })]);
 
   const inactive = fakeClient();
   await render(inactive, "connected", false);
   await flush();
   xterm.all[0]!.resize?.({ cols: 120, rows: 36 });
-  await settle();
+  await resizeWindow();
   expect(inactive.sent()).toEqual([]);
+});
+
+it("a resize storm sends one size: the last one (C4, 50 ms throttle)", async () => {
+  const c = fakeClient();
+  await render(c);
+  await flush();
+  const resizes = () => c.sent().filter((m) => m.type === "terminal.resize");
+  const before = resizes().length;
+  for (const cols of [100, 110, 120, 130]) xterm.all[0]!.resize?.({ cols, rows: 40 });
+  await resizeWindow();
+  expect(resizes().length - before).toBe(1);
+  expect(resizes().at(-1)).toMatchObject({ type: "terminal.resize", terminalId: "tui:tui-s1", cols: 130, rows: 40 });
+});
+
+it("a size queued before the tab was hidden is never sent (A7 step 2)", async () => {
+  const c = fakeClient();
+  await render(c, "connected", true);
+  await flush();
+  await resizeWindow(); // drain the attach size
+  const before = c.sent().filter((m) => m.type === "terminal.resize").length;
+  xterm.all[0]!.resize?.({ cols: 100, rows: 40 });
+  await render(c, "connected", false);
+  await settle();
+  await resizeWindow();
+  expect(c.sent().filter((m) => m.type === "terminal.resize").length).toBe(before);
 });
 
 it("detaches on unmount; the tmux session keeps running (detach, not close)", async () => {

@@ -119,6 +119,11 @@ afterEach(() => {
 });
 
 describe("two TUI tabs (C4)", () => {
+  /** Past the pane's 50 ms resize window: the last size wins and is sent once (C4). */
+  const resizeWindow = async () => {
+    await new Promise((r) => setTimeout(r, 60));
+    await settle();
+  };
   it("both attach, both panes stay mounted, and only the active tab sends input and resize", async () => {
     location.hash = `#${A}`;
     page = renderApp();
@@ -138,10 +143,10 @@ describe("two TUI tabs (C4)", () => {
     await settle();
     expect(asks().filter((m) => m.type === "terminal.input")).toEqual([expect.objectContaining({ terminalId: `tui:${B}`, data: "x" })]);
     byId(B).resize?.({ cols: 100, rows: 40 });
-    await settle();
+    await resizeWindow();
     expect(asks().filter((m) => m.type === "terminal.resize").at(-1)).toMatchObject({ terminalId: `tui:${B}`, cols: 100, rows: 40 });
     byId(B).resize?.({ cols: 120, rows: 36 });
-    await settle();
+    await resizeWindow();
     expect(asks().filter((m) => m.type === "terminal.resize").at(-1)).toMatchObject({ terminalId: `tui:${B}`, cols: 120, rows: 36 });
     expect(asks().filter((m) => m.type === "terminal.resize").every((m) => m.terminalId === `tui:${B}`)).toBe(true);
   });

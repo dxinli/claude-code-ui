@@ -3,6 +3,7 @@
   import { tuiTerminalId } from "@claude-ui/protocol";
   import type { ConnectionStatus } from "@web/client.ts";
   import type { Client } from "@/files/terminal-panel.types.ts";
+  import { createResizeThrottle, validSize } from "@web/resize-throttle.ts";
   import { decodeTuiOutput } from "@web/tui-output.ts";
   import { inputParts } from "@web/terminal-panel-model.ts";
   import TerminalView, { type TerminalController } from "@/lib/terminal-view.svelte";
@@ -86,6 +87,20 @@
         (e: Error) => e.message !== "disconnected" && (error = e.message),
       );
   };
+  // C4 / A7 step 2: one size source per session and one send per 50 ms window; the last size of a storm wins. The
+  // view already gates on `active`; the throttle re-checks it at send time and a hidden tab cancels a queued size.
+  const resizeThrottle = createResizeThrottle((cols, rows) => {
+    if (status !== "connected") return;
+    client.request({ type: "terminal.resize", terminalId: termId, cols, rows }).catch(() => {});
+  });
+  const sendResize = (cols: number, rows: number) => {
+    if (!active || status !== "connected" || !validSize(cols, rows)) return void resizeThrottle.cancel();
+    resizeThrottle.send(cols, rows);
+  };
+  $effect(() => {
+    if (!active) resizeThrottle.cancel();
+  });
+  $effect(() => () => resizeThrottle.cancel());
   // M3 (C4): the phone key bar is the same input path (terminal.input on the tui: id), and only the focused tab sends.
   // The Ctrl latch turns the next typed letter into its control byte inside the shared xterm view.
   let ctrlLatched = $state(false);
@@ -130,7 +145,7 @@
       subscribeOutput={subscribeOutput}
       replay={replay}
       input={sendInput}
-      resize={(cols, rows) => status === "connected" && client.request({ type: "terminal.resize", terminalId: termId, cols, rows }).catch(() => {})}
+      resize={sendResize}
       detach={() => client.request({ type: "tui.detach", sessionId: s.id }).catch(() => {})}
       bind:controller={termApi}
       ctrlLatched={ctrlLatched}

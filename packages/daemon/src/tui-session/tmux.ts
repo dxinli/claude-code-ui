@@ -63,6 +63,10 @@ set -g focus-events on
 /** The session options applied right after new-session (DESIGN section 7): one set call, tmux server scope. */
 export const TMUX_SESSION_OPTS = ["status", "off", "mouse", "off", "remain-on-exit", "on", "focus-events", "on", "window-size", "latest"];
 
+/** Fail-fast copy for a host without tmux (A6, C12): the install command per package manager, never a silent downgrade. */
+export const tmuxMissingMessage = (): string =>
+  "tmux is not installed; install it to run TUI sessions (Debian/Ubuntu: sudo apt install tmux; Fedora/RHEL: sudo dnf install tmux; Arch: sudo pacman -S tmux; macOS: brew install tmux).";
+
 /** A failed tmux run as the wire code it maps to (DESIGN section 4.2): a taken socket is not a missing binary, a dead server
  * answers like a gone session, anything else is a generic tmux failure. */
 const failOf = (run: TmuxRun): TmuxError => {
