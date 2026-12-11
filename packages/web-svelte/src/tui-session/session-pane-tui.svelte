@@ -5,11 +5,12 @@
   import type { Client } from "@/files/terminal-panel.types.ts";
   import { decodeTuiOutput } from "@web/tui-output.ts";
   import { inputParts } from "@web/terminal-panel-model.ts";
-  import TerminalView from "@/lib/terminal-view.svelte";
+  import TerminalView, { type TerminalController } from "@/lib/terminal-view.svelte";
   import { phone } from "@/lib/runes/narrow.svelte";
   import PermissionCardView from "./permission-card.svelte";
   import SessionPaneTuiTranscript from "./session-pane-tui-transcript.svelte";
   import SessionPaneTuiHeader from "./session-pane-tui-header.svelte";
+  import TuiMobileKeys from "./tui-mobile-keys.svelte";
 
   /** One TUI Session's pane (DESIGN sections 3/11): the shared xterm view with the TUI wire callbacks. The
    *  Attach PTY is addressed as tui:<sessionId>; replay and live frames are base64, decoded before xterm.write
@@ -85,6 +86,14 @@
         (e: Error) => e.message !== "disconnected" && (error = e.message),
       );
   };
+  // M3 (C4): the phone key bar is the same input path (terminal.input on the tui: id), and only the focused tab sends.
+  // The Ctrl latch turns the next typed letter into its control byte inside the shared xterm view.
+  let ctrlLatched = $state(false);
+  let termApi = $state<TerminalController>();
+  const sendKey = (seq: string) => {
+    if (!active || status !== "connected") return;
+    sendInput(seq);
+  };
 </script>
 
 <SessionPaneTuiHeader
@@ -123,7 +132,19 @@
       input={sendInput}
       resize={(cols, rows) => status === "connected" && client.request({ type: "terminal.resize", terminalId: termId, cols, rows }).catch(() => {})}
       detach={() => client.request({ type: "tui.detach", sessionId: s.id }).catch(() => {})}
+      bind:controller={termApi}
+      ctrlLatched={ctrlLatched}
+      onCtrlConsumed={() => (ctrlLatched = false)}
     />
+    {#if tuiState?.state !== "exited"}
+      <TuiMobileKeys
+        onKey={sendKey}
+        hasSelection={() => termApi?.hasSelection() ?? false}
+        copySelection={() => termApi?.copySelection()}
+        ctrl={ctrlLatched}
+        onCtrl={(on) => (ctrlLatched = on)}
+      />
+    {/if}
   </div>
   {#if transcriptOpen}
     {#if isPhone.current}

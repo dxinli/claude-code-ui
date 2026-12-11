@@ -12,6 +12,7 @@
   import { sessionChanges } from "@web/changes.ts";
   import type { SessionView } from "@web/store.ts";
   import { worktreeName } from "@web/sessions.ts";
+  import { lazyModule } from "@/lib/runes/lazy-module.svelte";
   import SessionPane from "@/transcript/session-pane.svelte";
   import { useApp } from "./app-context.ts";
 
@@ -25,6 +26,10 @@
   }
   let { id, s, v, pend, o = {} }: Props = $props();
   const app = useApp();
+  // The TUI pane loads once, outside the render: an `{#await import()}` inside the template destroyed the mounted pane
+  // (and its xterm) on every switch of the active tab, detaching and re-attaching it — with two tabs open that meant a
+  // replayed screen and a fight over the Attach PTY (M3, C4).
+  const tuiPane = lazyModule(() => import("@/tui-session/session-pane-tui.svelte").then((m) => m.default));
   const request = <T = unknown>(m: Record<string, unknown>) => app.conn.client!.request<T>(m as never);
   const down = () => new Error(`the daemon is ${app.conn.status}`);
   const tipCommitInChanges = (command: string, view: SessionView) => {
@@ -35,8 +40,9 @@
 
 {#if s.mode === "tui"}
   <!-- TUI Session (ADR-0006): the terminal pane, no SDK view (C1/C13). Lazy: xterm stays out of the entry chunk. -->
-  {#await import("@/tui-session/session-pane-tui.svelte") then m}
-    <m.default
+  {@const TuiPane = tuiPane.current}
+  {#if TuiPane}
+    <TuiPane
       {id}
       {s}
       client={app.conn.client!}
@@ -48,7 +54,7 @@
       active={id === app.ws.activeId}
       onCloseTab={() => app.ws.close(s.id)}
     />
-  {/await}
+  {/if}
 {:else}
 <SessionPane
   scrollKey={app.ws.scrollKeys[id] ?? 0}
