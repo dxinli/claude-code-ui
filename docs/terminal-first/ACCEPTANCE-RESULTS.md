@@ -148,6 +148,20 @@ Key-to-echo is measured from the page `keydown` to the echo frame *received* by 
 
 The 30 fps figure comes from 18,215 `TICK` frames over 600 s (≈30.36 fps; the fake drops a frame only when the pane is behind).
 
+## B2 additions — 8 MiB burst, 390×844 phone, three concurrent sessions (final review)
+
+- **Date:** 2026-12-12. **Code under test:** this final-review branch (based on `f697595a`); the harness (`packages/e2e/perf/tui-budgets.ts` and `fake-tui.mjs`) is extended in this change.
+- **Environment:** the same WSL2 host as M5 (AMD Ryzen 7 8745H, 16 cores, 19.5 GB RAM; Node `24.22.2`; Chromium `159.0.8154.6` headless/software rendering). One run with the Q1 harness's 15 ms one-way proxy; measured request RTT **33.5 ms** (Tailscale-class). The Q1/Q2 tables above remain the three-run medians.
+- **Baseline:** the committed synthetic harness is the regression baseline. There is no pre-M5 session-area baseline, so "session-area p95 regresses >10%" is measured against these numbers from here; a regression blocks a merge.
+
+| Extra | Measurement | Result |
+|---|---|---|
+| 8 MiB burst | **8.1 MiB** reached the page in **1,021.8 ms** (**7.9 MiB/s**; 101.3% of the requested 8 MiB because line framing overshoots); complete delivery; 0 long tasks during the burst; after a reload the 1 MiB ring replayed the burst tail. | PASS |
+| 390×844 phone | horizontal overflow **0 px**; terminal **372 px** wide; output-to-paint p95 **18.6 ms**; 60 frames over 2 s; 0 long tasks. | PASS |
+| 3 concurrent sessions | 3 sessions × 24×80 @ 30 fps for 15 s: **90.5 fps aggregate** (**30.2/session**); daemon+wrapper RSS **−5.1 MB** (flat); one **115 ms** long task during the three-page setup, not a sustained stall. | PASS |
+
+The same run measured Q1 on one session: key-to-echo p95 **47.0 ms** (under the 30 fps load **42.6 ms**), output-to-paint p95 **21.9 ms**, reconnect worst **68.7 ms**, replay first screen worst **374.2 ms** — all inside their budgets.
+
 ## Renderer decision (ADR-0005)
 
 **DOM renderer kept; `@xterm/addon-webgl` was not added.** The addon is not in the lockfile, and a targeted install (`npm install --save-exact @xterm/addon-webgl@0.19.0 -w @claude-ui/web-svelte`) was refused by the environment's permission classifier because the brief fixes dependency management to `npm ci` only. Per the brief ("if it cannot be added cleanly, keep the DOM renderer and record why") the DOM renderer remains. This is not a measured loss: with the DOM renderer the session-area output-to-paint p95 is **20.6 ms** under the 24×80 @ 30 fps load, comfortably inside the 100 ms budget, and the 10-minute trace shows no sustained memory growth (above). The comparison "with WebGL" is not available in this environment; a future change that adds the addon must verify `npm ls @anthropic-ai/claude-agent-sdk @pierre/diffs` still reports the pinned `0.3.285` / `1.5.1`.
@@ -196,3 +210,48 @@ The existing daemon origin tests (`server.test.ts` › "WebSocket auth and origi
 
 - Raw perf JSON (three runs, per-sample memory trace, browser/CDP metrics, calibration, hardware/network) is kept **outside** the repository under the operator's throwaway report dir for this run; the committed harness reproduces it with `--report-dir`. No hostname, token, home path or personal data is in the results.
 - **Residual risks:** (1) the Q1/Q2 numbers come from one WSL2 host with software rendering and a synthetic TUI; a real Claude TUI, a GPU-backed browser, a phone and a real Tailscale path can differ. (2) The session-area p95 has no pre-M5 baseline, so the ">10% regression blocks merges" gate is documented but has no historical comparator; the harness is the baseline from here. (3) WebGL was not evaluated (dependency install blocked); the DOM renderer met the budgets under this load. (4) The hook endpoint's non-loopback **peer** case is exercised through the `sameMachine` seam (a real non-loopback peer needs a second interface); the Host/forwarded-header/browser-header cases run over a real socket. (5) `sweepFifo` on a `gone` row assumes a temporarily unreachable tmux server also has no live writer; restart recreates the FIFO, so the failure mode is a lost pipe until restart, not a lost session.
+
+# Acceptance results — A1 / A2 / A7 records (final review)
+
+- **Date:** 2026-12-12
+- **Code under test:** `feat/terminal-first` at `f697595a` (the M0–M5 integration tip). The final-review branch adds the A1/A2/A3/A4/A5/A6 fixes and the C cleanups; the observations below are the milestone evidence for the same behaviour, re-checked against this tree.
+- **Environment:** WSL2 Linux `6.6.87.2-microsoft-standard-WSL2` on x86-64; Node `24.22.2`; npm `11.19.1`; Chromium `159.0.8154.6` (headless, the installed `chromium-1255`); the real `claude` CLI for the A1/A7 observations on an isolated instance; fake PTY/tmux suites for the automated matrix (C11).
+- **Isolation:** every run used a unique loopback port, throwaway `XDG_CONFIG_HOME`/`XDG_CACHE_HOME`/`CLAUDE_CONFIG_DIR`, a throwaway project root and its private `<stateDir>/tmux.sock`; `ANTHROPIC_API_KEY`/`ANTHROPIC_AUTH_TOKEN` were unset. Every daemon, browser and private tmux server was stopped at the end.
+- **`/ship` was not executed.** Typing `/shi` showed the completion list (`/ship`, `/steward`); Esc closed it. The command's documented side effects (commit, push, PR, long watch) were avoided on purpose.
+
+## A1 — end to end
+
+| Evidence group | Observation | Result |
+|---|---|---|
+| M0, real app | Typing `/shi` opened the completion list with `/ship` and `/steward`; the real Claude Code TUI rendered (colors, cursor); CJK/emoji/wide characters rendered; `/exit` ended the TUI and the row showed exited. | PASS |
+| M0, real app | Refresh/reconnect: the terminal cleared, replayed the recent output, and accepted input again. | PASS |
+| M1, isolated real `claude` | Daemon restart: the live session reconnected and `capture-pane` replayed its screen; a dead pane left a tombstone whose exit code `0` was recorded and then cleaned; `/clear` drift re-reconciled to the new Claude Session ID; Restart resumed the **post-`/clear`** conversation. | PASS |
+| M3, isolated | Two sessions ran with independent terminal sizes; two tabs on one session kept one Attach PTY with input only from the focused tab; closing a tab kept its tmux session; the 390×844 phone viewport loaded and the key bar sent Esc/Tab/arrows/Ctrl; Delete left the Claude Code transcript byte-identical. | PASS |
+
+## A2 — semantic side channel (Transcript + Hooks, no screen parsing)
+
+| Evidence group | Observation | Result |
+|---|---|---|
+| M2 hook matrix | Hook endpoint auth: unknown session 404, bad token 401, malformed path 404, oversized body 413; forged Origin rejected (403). | PASS |
+| M2 UI | The Transcript panel showed the human prompt / assistant text / tool card; the permission banner was display-only (no answer buttons) while the TUI owned the dialog. | PASS |
+| M2 degradation | A hook endpoint stopped with `SIGSTOP` left TUI input and output unaffected (sidebar degraded only); `/clear` kept the session running and switched the transcript. | PASS |
+| Code review (C2) | No terminal-screen/ANSI parsing feeds messages, tool cards or permission state; semantics come only from the Transcript and Hooks. | PASS |
+| Final review, A6 | The CLI's `PermissionDenied` hook resolves the open card as `deny`; `PostToolUseFailure` is not mapped to deny. If an older CLI emits no `PermissionDenied`, the documented fallback is the 5 s card TTL (`timeout`), with `needs_input` kept. | PASS |
+
+## A7 — multiple clients and state
+
+| Evidence group | Observation | Result |
+|---|---|---|
+| M3 | Two tabs on one session: input from the focused tab never interleaved into the other, and a resize was sent only from the focused tab (last writer wins, 50 ms throttle). | PASS |
+| M2/M3 | With no subscriber a finished turn showed the `idle` base state; attaching added the `attached` badge without changing the base state. | PASS |
+| M1/M2 | `/clear` inside the TUI, then a daemon restart: Attach resumed the reconciled new transcript, not the stale metadata target. | PASS |
+
+**Evidence paths:** the captures, logs and manual checklists live in the operator's notes workspace outside this repository (`terminal-first/GH-*` evidence folders); the committed summaries here contain no hostname, home path, token or personal data.
+
+## Recorded deviations
+
+- **`origin/main` history:** it contains the two earlier docs PRs (the shell-parity evidence and the M4 evidence link), so it differs from `upstream/main` by history. It is intentionally not rewritten. The rebase rehearsal (a throwaway branch from `feat/terminal-first` onto upstream `a4784a74`) replayed 29 commits with no conflicts; typecheck 0 errors and the affected tests 102/102 passed on the rebased tree. See the M4 section above.
+- **Real-Claude Cucumber e2e:** not run. The suite needs a live Claude account and is excluded by C11 from automated runs; this review used no signed-in account. The release-style `npm test` suite passed (see the M5 section).
+- **Renderer (ADR-0005):** `@xterm/addon-webgl` could not be added (not in the lockfile; a targeted install was refused by the environment's permission boundary, and only `npm ci` is allowed). The DOM renderer measured output-to-paint p95 **20.6 ms** under 24×80 @ 30 fps. The optional ghostty-web A/B was not run; it is an observation item, not an MVP gate.
+- **Structural follow-up:** `packages/daemon/src/tui-session/manager.ts` remains a single ~1,285-line module. Splitting it (registry/runtime/hooks/cards) is deliberately deferred; the 40+ focused tests above pin its current behaviour.
+- **Deliberate, not changed:** the `@mode` list/filter stays (R15, tested); a TUI create still does not send the typed first prompt (the toast now says the typed message is not sent and attached images are delivered as file paths); `main` keeps the fork's docs-PR history; manager size and WebGL remain follow-ups.

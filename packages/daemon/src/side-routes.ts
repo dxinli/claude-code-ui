@@ -173,6 +173,7 @@ export const ROUTES: { readonly [T in ClientMessage["type"]]: Route } = {
   "tui.attach": HUB,
   "tui.detach": HUB,
   "tui.restart": HUB,
+  "tui.close": HUB,
   "tui.rename": HUB,
   "tui.delete": HUB,
   "tui.transcript": HUB,

@@ -87,7 +87,8 @@ claudeSessionId: string;  // 两种模式都有
 
 - `tui.attach` 原子订阅：在同一把锁下注册 listener 并快照 RingBuffer；先发 `scrollback`，再流式 `terminal.output`。
 - 输出用 base64；单帧 ≤ 256 KiB；输入帧 ≤ 64 KiB；每 30s ping。
-- 错误码：`tmux_missing`、`port_in_use`、`cwd_not_allowed`、`session_not_found`、`already_attached`、`resize_invalid`、`pty_write_failed`。
+- 错误码：`tmux_missing`、`port_in_use`、`cwd_not_allowed`、`session_not_found`、`resize_invalid`、`pty_write_failed`、`input_backlog`。
+  `already_attached` 保留但**不再发送**：R2 允许多个 Attach，同一连接再次 Attach 只替换它自己的 listener（不制造重连失败）。
 - 协议细节随 M0 spike 更新；本文件是契约的索引。
 
 ## 5. 生命周期
@@ -102,6 +103,7 @@ create → running ⇄ needs_input → idle
 - **状态推导**：基态由 hooks + 进程推导——`SessionStart`/新一轮 → `running`；`PermissionRequest` → `needs_input`；`Stop`/`SubagentStop` → `idle`；进程死 → `exited`。`attached`（订阅者 > 0）只叠加徽标，不改变基态。`exited` 以 `SessionEnd` hook 为主信号（立即置位并记退出码），500ms 轮询为无 hook 数据时的安全网；状态机幂等。
 - **`/clear` 漂移**：TUI 内执行 `/clear` 后 Claude Session ID 变更，metadata 过期。M1 用 30 s 轮询（仅在有 `running` 会话时）以 `claude-catalogue` 实况重对账 metadata：取被存活 CLI 持有的最新 transcript；重启时强制以 transcript 现状为准选 `--resume` 目标。
 - **退出**：`pane_dead` → `capture-pane -p -e` 回填 RingBuffer（若缓冲区不足）→ 记录退出码 → 保留元数据。
+- **主动关闭**（`tui.close`，A1）：只对 `running` 生效；杀 tmux、停 runtime，记录/行保留为 `exited`（已知时记退出码），可 Restart，Transcript 不动（C5）。`not_running` 表示已经退出；删除（`tui.delete`）才移除记录。
 - **重启**：仅 `exited` 可重启；默认 `--resume <Claude Session ID>`（以对账后的实况为准，见上条）；“新对话”换新 Claude Session ID；重启前杀掉残留 tmux。服务重启不自动 resume 最后对话：对账完成即列在列表，用户手动 Attach。
 - **对账**（启动时）：
   - tmux 存活 → 重连 + `capture-pane` 回填（重接一次 pipe-pane，旧 daemon 的 `cat` 先移除）；
@@ -231,6 +233,7 @@ M2 的补充（实现事实，不改变上述契约）：
 
 - `SubagentStop` 映射为 `idle`（DESIGN §5）：子代理常在主 turn 继续时停止，侧栏可能短暂显示 `idle`，下一个主线程事件立即回到 `running`。
 - Permission Card 的 TTL 为 5 s（与 `PermissionRequest` HTTP hook 的 `timeout` 一致）：到期以 `timeout` 关闭卡片，但 `needs_input` 保留（TUI 的对话框可能仍开着）。网页从不抢答。
+- CLI 的 `PermissionDenied` hook（SDK `HOOK_EVENTS` 已包含）在 TUI 拒绝后把打开的卡片以 `deny` 关闭并回到 `running`；`PostToolUseFailure` 是“工具运行失败”，**不**映射为 deny（它按 allow/运行结果处理）。若旧版 CLI 不发送 `PermissionDenied`，卡片只能等 5 s TTL 以 `timeout` 关闭——这是文档化的降级路径。
 - `/clear` 的 `SessionEnd reason=clear` 是 Claude Session ID 切换信号，不是 pane 退出；`SessionStart source=clear` 立即接管新 id/transcript，标题先回到目录名，新对话的第一条 prompt 再覆盖。
 
 ### 10.3 降级

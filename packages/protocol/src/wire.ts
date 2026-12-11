@@ -425,8 +425,9 @@ export type ClientMessage = { reqId: string; side?: string } & (
   | { type: "tui.create"; name: string; cwd: string; resume?: "new" | "last" }
   /** Attachs this connection to the TUI session's Attach PTY (DESIGN §6.2): the daemon registers a listener and snapshots the
    * RingBuffer in one synchronous step, then sends `tui.attach.result` (its own message shape, with this request's `reqId`);
-   * live `terminal.output` frames (base64) follow on the same socket. Attaching again from the same connection replaces its
-   * listener. Input and size arrive as `terminal.input` / `terminal.resize` for the `tui:` terminal id.
+   * live `terminal.output` frames (base64) follow on the same socket. Multiple attachments are allowed (R2); attaching again
+   * from the same connection replaces that connection's listener. `already_attached` is reserved and never sent: it must not
+   * become a reattach failure. Input and size arrive as `terminal.input` / `terminal.resize` for the `tui:` terminal id.
    * Errors: `session_not_found`. */
   | { type: "tui.attach"; sessionId: string }
   /** Stops streaming that TUI session to this connection; the session keeps running in tmux (DESIGN §6.2, C3). Reply `{}`
@@ -438,6 +439,12 @@ export type ClientMessage = { reqId: string; side?: string } & (
    * re-attaches on the `tui.state` running frame. Errors: `session_not_found`, `not_exited` (it is running),
    * `tmux_missing`, `claude_missing`, `cwd_not_allowed` (the cwd is gone), `tmux_failed`. Reply TuiRestartResult. */
   | { type: "tui.restart"; sessionId: string; fresh?: boolean }
+  /** Closes a running TUI Session (R1/R15): kills its tmux session, stops its runtime and keeps the record/row as `exited`
+   * (the exit code when known). The Claude Code Transcript is untouched (C5), and an exited session stays restartable
+   * (`tui.restart`). Distinct from `tui.delete`, which removes the record. Errors: `session_not_found`, `not_running` (the
+   * session already exited), `tmux_failed` (the tmux kill failed; it keeps running). Reply TuiCloseResult. Broadcasts
+   * `tui.state` with `exited` and `sessions.changed`. */
+  | { type: "tui.close"; sessionId: string }
   /** Renames a TUI Session (R1/R13/R15): `name` is 1..200 characters of a user title, which wins over any title later derived
    * from the Transcript (adoption never overrides a user title, not even after a `/clear`). Persisted in the registry.
    * Errors: `session_not_found`, `bad_name` (empty or over 200 characters). Reply `{}`. Broadcasts `sessions.changed`. */
@@ -1040,6 +1047,9 @@ export type TuiCreateResult = { session: SessionInfo & { mode: "tui"; terminalId
  * `session_not_found`, `not_exited`, `tmux_missing`, `claude_missing`, `cwd_not_allowed`, `tmux_failed` (see the
  * tui.restart comment). */
 export type TuiRestartResult = { session: SessionInfo & { mode: "tui"; terminalId?: string } };
+/** tui.close: the closed session (the same shape as TuiCreateResult; the same Session ID; the wire row is the exited one:
+ * `state` idle, `tuiState` "exited"). Errors: `session_not_found`, `not_running`, `tmux_failed` (see the tui.close comment). */
+export type TuiCloseResult = { session: SessionInfo & { mode: "tui"; terminalId?: string } };
 /** tui.attach: `sessionId` as sent, `terminalId` for input/resize, `scrollback`: base64 RingBuffer snapshot (see the
  * tui.attach.result comment). Errors: `session_not_found`. */
 export type TuiAttachResult = { sessionId: string; terminalId: string; scrollback: string };

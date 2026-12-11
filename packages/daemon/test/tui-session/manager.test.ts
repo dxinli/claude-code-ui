@@ -69,9 +69,10 @@ describe("tui.create sequence (DESIGN section 6.1)", () => {
         permissionModes: [],
         terminalId: expect.stringMatching(/^tui:/),
         title: "demo",
-        live: true,
       },
     });
+    // A TUI row is live by the wire's own convention (an absent `live` = a process runs); it is never idle-closed (R15).
+    expect((created as { session: Record<string, unknown> }).session.live).toBeUndefined();
     // The argv order: config first, the session on the private socket with the quoted start command, the FIFO and
     // pipe-pane next, session options, then the capture backfill.
     expect(r.calls.some((c) => c.includes("new-session"))).toBe(true);
@@ -127,12 +128,12 @@ describe("registry, attach and the tui: terminal routing", () => {
     expect(mgr.attach("nope", {}, { onOutput: () => {} })).toEqual({ code: "session_not_found", message: expect.any(String) });
   });
 
-  it("list rows carry the mode for the protocol merge, live and the cwd", async () => {
+  it("list rows carry the mode for the protocol merge, the cwd and no live:false", async () => {
     const { mgr } = setup();
     await mgr.create({ cwd: REAL, name: "demo" });
     const row = mgr.list()[0]!;
     expect(row.mode).toBe("tui");
-    expect(row.live).toBe(true);
+    expect(row.live).toBeUndefined();
     expect(row.cwd).toBe(REAL);
     expect(row.archived).toBe(false);
     expect(row.transcript).toBe(false);
@@ -155,6 +156,33 @@ describe("state and teardown", () => {
     expect(pty).toBeTruthy();
     // No kill-session in the recorded commands.
     expect(r.calls.every((c) => c[1] !== "kill-session")).toBe(true);
+  });
+
+  it("A1 closeSession kills a running session, keeps the row exited (restartable, no attach) and broadcasts", async () => {
+    const r = recording();
+    const { mgr, broadcasts } = setup({ run: r.run });
+    const created = await mgr.create({ cwd: REAL, name: "demo" });
+    const id = (created as { session: { id: string } }).session.id;
+    r.calls.length = 0;
+    broadcasts.length = 0;
+    const closed = await mgr.closeSession(id);
+    expect(closed).toMatchObject({ session: { id, state: "idle", tuiState: "exited", terminalId: `tui:${id}` } });
+    expect(r.calls.some((c) => c.includes("kill-session"))).toBe(true);
+    expect(broadcasts).toContainEqual(expect.objectContaining({ type: "tui.state", sessionId: id, state: "exited" }));
+    expect(broadcasts).toContainEqual(expect.objectContaining({ type: "sessions.changed" }));
+    // An exited record has no runtime, so a stale tab cannot attach; the record itself stays, so Restart is available.
+    expect(mgr.attach(id, {}, { onOutput: () => {} })).toMatchObject({ code: "session_not_found" });
+    expect(mgr.list()).toHaveLength(1);
+    expect(mgr.list()[0]!.tuiState).toBe("exited");
+    // Closing again answers not_running (the same meaning as tui.restart's not_exited, from the other side).
+    expect(await mgr.closeSession(id)).toMatchObject({ code: "not_running" });
+    // Restarting is unchanged: only an exited session restarts.
+    expect(await mgr.restart(id)).toMatchObject({ session: { id, state: "running" } });
+  });
+
+  it("A1 closeSession of an unknown session is session_not_found", async () => {
+    const { mgr } = setup();
+    expect(await mgr.closeSession("nope")).toMatchObject({ code: "session_not_found" });
   });
 });
 

@@ -84,18 +84,31 @@ export const open = (t: PtyMaster) => !t.socket.destroyed;
  * Not `pty.write`: node-pty 1.1.0 keeps retrying its queue on the fd number after the PTY closes it, so input reached
  * whatever reused that number (another client's socket). Here every write is synchronous and checked with `open`.
  */
-/** False when the queue was dropped (master closed or a write error). */
-export function flush(t: PtyMaster) {
+/**
+ * False when the queue was dropped (master closed or a write error).
+ * `write` and `schedule` are the test seams (the TUI Session's Attach PTY injects its own master writer and timer); the
+ * shell terminals use the defaults.
+ */
+export function flush(
+  t: PtyMaster,
+  write: (fd: number, chunk: Buffer) => number = writeSync,
+  schedule: (fn: () => void, ms: number) => NodeJS.Timeout = (fn, ms) => setTimeout(fn, ms),
+) {
   t.retry = undefined;
   while (t.pending.length) {
     if (!open(t)) return !(t.pending.length = 0);
     const chunk = t.pending[0]!;
     let n: number;
     try {
-      n = writeSync(t.fd, chunk);
+      n = write(t.fd, chunk);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "EAGAIN") return !(t.pending.length = 0);
-      t.retry = setTimeout(flush, RETRY_MS, t);
+      t.retry = schedule(() => flush(t, write, schedule), RETRY_MS);
+      return true;
+    }
+    // A write that wrote nothing (or a seam that refuses): retry later, never spin on it.
+    if (n <= 0) {
+      t.retry = schedule(() => flush(t, write, schedule), RETRY_MS);
       return true;
     }
     if (n < chunk.length) t.pending[0] = chunk.subarray(n);

@@ -85,6 +85,11 @@ const fake = () => {
       calls.push(`delete:${sessionId}`);
       if (sessionId !== "tui-session-1") return { code: "session_not_found", message: `no TUI session ${sessionId}` };
     },
+    closeSession: async (sessionId) => {
+      calls.push(`closeSession:${sessionId}`);
+      if (sessionId !== "tui-session-1") return { code: "session_not_found", message: `no TUI session ${sessionId}` };
+      return { session: { ...row, state: "idle", tuiState: "exited" } as unknown as SessionListItem };
+    },
     close: () => calls.push("close"),
     closeProcess: () => calls.push("closeProcess"),
     onFifoChunk: () => {},

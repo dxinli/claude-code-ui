@@ -131,6 +131,30 @@ describe("TUI actions in the shell (R15)", () => {
     expect(asks()).toContainEqual(expect.objectContaining({ type: "tui.create", cwd: "/p/demo", name: "demo" }));
   });
 
+  it("A3 a new-session draft image is uploaded and its path typed into the TUI (never silently dropped)", async () => {
+    replies["fs.upload"] = { path: "/uploads/u-1/image-1.png" };
+    page = renderApp();
+    await settle();
+    document.querySelector<HTMLElement>('[data-cwd="/p/demo"] [data-testid="project-new-session"]')!.click();
+    flushSync();
+    await settle(0);
+    const box = document.querySelector<HTMLTextAreaElement>('[data-testid="new-session-tab"] textarea')!;
+    const file = new File([new Uint8Array([1, 2, 3])], "shot.png", { type: "image/png" });
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, "clipboardData", { value: { files: [file] } });
+    box.dispatchEvent(paste);
+    await new Promise((r) => setTimeout(r, 20));
+    await settle();
+    box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    flushSync();
+    await new Promise((r) => setTimeout(r, 20));
+    await settle();
+    // The image goes to the TUI session's uploads folder (a TUI session has no SDK prompt to carry it)...
+    expect(asks()).toContainEqual(expect.objectContaining({ type: "fs.upload", name: "image-1.png", sessionId: row.id }));
+    // ... and its local path is typed into the TUI terminal input.
+    expect(asks()).toContainEqual(expect.objectContaining({ type: "terminal.input", terminalId: expect.stringMatching(/^tui:/), data: "/uploads/u-1/image-1.png " }));
+  });
+
   it("Rename sends tui.rename with the title as `name`", async () => {
     page = renderApp();
     await settle();
@@ -157,6 +181,17 @@ describe("TUI actions in the shell (R15)", () => {
     flushSync();
     await settle(0);
     expect(asks()).toContainEqual(expect.objectContaining({ type: "tui.restart", sessionId: row.id }));
+  });
+
+  it("A1 Close session (a running row) sends tui.close, distinct from Delete", async () => {
+    page = renderApp();
+    await settle();
+    await menuOpen("Demo tui");
+    document.querySelector<HTMLElement>('[data-testid="action-close-session"]')!.click();
+    flushSync();
+    await settle(0);
+    expect(asks()).toContainEqual(expect.objectContaining({ type: "tui.close", sessionId: row.id }));
+    expect(asks().some((m) => m.type === "tui.delete")).toBe(false);
   });
 
   it("Delete asks with the transcript-kept text and sends tui.delete", async () => {

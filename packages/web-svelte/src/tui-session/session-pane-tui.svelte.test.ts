@@ -121,7 +121,14 @@ const render = (
   status: "connected" | "reconnecting" = "connected",
   active = true,
   tuiState: { state: "running" | "needs_input" | "idle" | "exited"; attached?: boolean; activity?: string; hooks?: "ok" | "degraded" | "unknown" } = { state: "running", attached: true },
-  extra: { title?: string; card?: { cardId: string; tool: string; summary: string }; transcriptTick?: number } = {},
+  extra: {
+    title?: string;
+    card?: { cardId: string; tool: string; summary: string };
+    transcriptTick?: number;
+    visible?: boolean;
+    onUpload?: (file: File) => Promise<string>;
+    onCloseSession?: () => void;
+  } = {},
 ) =>
   act(async () =>
     root.render(SessionPaneTui, {
@@ -446,5 +453,84 @@ describe("M3 phone key bar in the pane", () => {
     await render(fakeClient(), "connected", true, { state: "exited" });
     await flush();
     expect(el.querySelector('[data-testid="tui-mobile-keys"]')).toBeFalsy();
+  });
+});
+
+describe("A5 exited sessions never attach", () => {
+  it("an exited session on mount shows the header + Restart and sends no tui.attach (no session_not_found)", async () => {
+    const c = fakeClient();
+    await render(c, "connected", true, { state: "exited" });
+    await flush();
+    expect(attaches(c)).toBe(0);
+    expect(el.querySelector('[data-testid="tui-session-restart"]')).toBeTruthy();
+    expect(el.querySelector("[data-testid=tui-session-error]")).toBeFalsy();
+    // A running frame attaches once (the restart path), the same xterm keeping the pane.
+    await render(c, "connected", true, { state: "running" });
+    await flush();
+    // The exited → running frame re-attaches (reattachTick); the same xterm keeps the pane.
+    expect(attaches(c)).toBeGreaterThanOrEqual(1);
+    expect(c.sent().some((m) => m.type === "tui.detach")).toBe(false);
+    expect(xterm.all).toHaveLength(1);
+  });
+});
+
+describe("A3 pasted/dropped files become terminal input paths", () => {
+  const file = (name = "shot.png") => new File([new Uint8Array([1, 2, 3])], name, { type: "image/png" });
+  const event = (type: "paste" | "drop", f: File) => {
+    const e = new Event(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(e, "clipboardData", { value: { files: [f] } });
+    Object.defineProperty(e, "dataTransfer", { value: { files: [f], types: ["Files"] } });
+    return e;
+  };
+  const pane = () => el.querySelector<HTMLElement>('[data-testid="terminal-view"]')!;
+
+  it("a pasted image is uploaded and its local path + space is sent into terminal.input (never screen-parsed)", async () => {
+    const onUpload = vi.fn(async () => "/uploads/u-1/shot.png");
+    const c = fakeClient();
+    await render(c, "connected", true, { state: "running" }, { onUpload });
+    await flush();
+    await act(async () => pane().dispatchEvent(event("paste", file())));
+    await flush();
+    expect(onUpload).toHaveBeenCalledWith(expect.objectContaining({ name: "shot.png" }));
+    expect(c.sent()).toContainEqual(expect.objectContaining({ type: "terminal.input", terminalId: "tui:tui-s1", data: "/uploads/u-1/shot.png " }));
+  });
+
+  it("a dropped file takes the same path; a failed upload surfaces its error", async () => {
+    const onUpload = vi.fn(async () => Promise.reject(new Error("too large")));
+    const c = fakeClient();
+    await render(c, "connected", true, { state: "running" }, { onUpload });
+    await flush();
+    await act(async () => pane().dispatchEvent(event("drop", file("big.png"))));
+    await flush();
+    expect(onUpload).toHaveBeenCalledTimes(1);
+    expect(c.sent().some((m) => m.type === "terminal.input")).toBe(false);
+    expect(el.querySelector("[data-testid=tui-session-error]")?.textContent).toContain("too large");
+  });
+
+  it("an exited session accepts no file (there is no terminal to type into)", async () => {
+    const onUpload = vi.fn(async () => "/u/x.png");
+    const c = fakeClient();
+    await render(c, "connected", true, { state: "exited" }, { onUpload });
+    await flush();
+    await act(async () => pane().dispatchEvent(event("paste", file())));
+    await flush();
+    expect(onUpload).not.toHaveBeenCalled();
+  });
+});
+
+describe("A1 Close session in the header", () => {
+  it("a running session offers Close session (distinct from Close tab); an exited one does not", async () => {
+    const close = vi.fn();
+    await render(fakeClient(), "connected", true, { state: "running" }, { onCloseSession: close });
+    await flush();
+    const button = el.querySelector<HTMLElement>('[data-testid="tui-session-close-session"]')!;
+    expect(button.textContent).toContain("Close session");
+    button.click();
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(el.querySelector('[data-testid="tui-session-close"]')).toBeTruthy();
+
+    await render(fakeClient(), "connected", true, { state: "exited" }, { onCloseSession: close });
+    await flush();
+    expect(el.querySelector('[data-testid="tui-session-close-session"]')).toBeFalsy();
   });
 });

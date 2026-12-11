@@ -32,7 +32,7 @@
     <div data-session-id={id} style:display={onScreen ? undefined : "none"} {...app.split.inSplit(id) ? app.split.splitProps(id) : { class: "flex min-h-0 min-w-0 flex-1 flex-col" }}>
       {#if s && (v || s.mode === "tui")}
         <!-- Only the active tab (in a split: the active split) is "active": a hidden tab's mounted pane must not stop its turn on Esc. -->
-        <SessionTab {id} {s} {v} pend={app.send.optimistic[id]} o={{ active: id === app.ws.activeId }} />
+        <SessionTab {id} {s} {v} pend={app.send.optimistic[id]} visible={onScreen} o={{ active: id === app.ws.activeId }} />
       {:else}
         <SessionSkeleton session={s} place={s && worktreeName(s.cwd, app.conn.worktrees)} />
       {/if}

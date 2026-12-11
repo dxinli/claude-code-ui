@@ -119,6 +119,33 @@ afterEach(() => {
 });
 
 describe("two TUI tabs (C4)", () => {
+  it("R12 a split of two TUI sessions renders both terminals; only the focused split sends input/resize", async () => {
+    localStorage.setItem("claude-ui.tabs", JSON.stringify([A, B]));
+    localStorage.setItem("claude-ui.split", JSON.stringify({ dir: "row", ids: [A, B], at: 0, ratio: 0.5 }));
+    location.hash = `#${A}`;
+    page = renderApp();
+    await frames();
+    // Both split panes draw and both terminals attach: a TUI row needs no SessionView to be showable.
+    expect(document.querySelectorAll('[data-testid="split"]').length).toBe(2);
+    expect(xterm.all).toHaveLength(2);
+    expect(asks().filter((m) => m.type === "tui.attach").map((m) => m.sessionId).sort()).toEqual([A, B]);
+    // The non-focused split is visible (not the `hidden` class)...
+    const views = [...document.querySelectorAll<HTMLElement>('[data-testid="terminal-view"]')];
+    expect(views).toHaveLength(2);
+    expect(views.every((v) => !v.classList.contains("hidden"))).toBe(true);
+    // ... but only the focused split (A) drives the one input/size path.
+    const byId = (id: string) => xterm.all[asks().filter((m) => m.type === "tui.attach").findIndex((m) => m.sessionId === id)]!;
+    byId(A).data!("x");
+    byId(B).data!("y");
+    await resizeWindow();
+    expect(asks().filter((m) => m.type === "terminal.input")).toEqual([expect.objectContaining({ terminalId: `tui:${A}`, data: "x" })]);
+    byId(A).resize?.({ cols: 101, rows: 41 });
+    byId(B).resize?.({ cols: 77, rows: 33 });
+    await resizeWindow();
+    expect(asks().filter((m) => m.type === "terminal.resize").at(-1)).toMatchObject({ terminalId: `tui:${A}`, cols: 101, rows: 41 });
+    expect(asks().filter((m) => m.type === "terminal.resize").every((m) => m.terminalId === `tui:${A}`)).toBe(true);
+  });
+
   /** Past the pane's 50 ms resize window: the last size wins and is sent once (C4). */
   const resizeWindow = async () => {
     await new Promise((r) => setTimeout(r, 60));

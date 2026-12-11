@@ -75,7 +75,7 @@ export function createWs(app: App): WsSlice {
   const viewOf = (id: string) => app.conn.views[id] ?? heirViews[id] ?? (app.send.optimistic[id]?.length ? EMPTY_VIEW : undefined);
   const view = $derived(currentId ? viewOf(currentId) : undefined);
   /** The session's mode (the list row, or the created session's info): a TUI Session has no SessionView (C1). */
-  const modeOf = (id: string | undefined): "sdk" | "tui" | undefined => (id ? app.conn.list.find((s) => s.id === id)?.mode ?? app.conn.infos[id]?.mode : undefined);
+  const modeOf = (id: string | undefined): "sdk" | "tui" | undefined => app.conn.modeOf(id);
   const isTuiSession = (id: string | undefined) => modeOf(id) === "tui";
   /** A shown session: its SDK view arrived, or it is a TUI Session (its terminal pane needs no view). */
   const shown = $derived(active && (view || isTuiSession(currentId)) ? active : undefined);
@@ -97,7 +97,7 @@ export function createWs(app: App): WsSlice {
     const follows = app.conn.follows;
     // A TUI Session has no SDK subscribe: follows (session.subscribe, holds, views) never apply to it (C13).
     // The list row's mode is checked too: after a refresh `infos` may be empty while the row stays.
-    const tui = "id" in e && e.id !== NEW_TAB && (app.conn.list.find((x) => x.id === e.id)?.mode === "tui" || app.conn.infos[e.id]?.mode === "tui");
+    const tui = "id" in e && e.id !== NEW_TAB && app.conn.modeOf(e.id) === "tui";
     if (e.type === "show" && !tui) void follows.show(e.id, e.explicit ? { addProject: !follows.views()[e.id] || !app.conn.list.some((x) => x.id === e.id) } : undefined);
     else if (e.type === "ensure" && !tui) follows.ensure(e.id);
     else if (e.type === "background" && !tui) void follows.background(e.id);

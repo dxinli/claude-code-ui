@@ -42,7 +42,14 @@ describe("parseHook on the recorded payloads", () => {
   });
 
   it("returns undefined for a non-object, a missing or an unknown event name", () => {
-    for (const raw of [null, undefined, "x", 7, [], {}, { hook_event_name: "PermissionDenied" }, { hook_event_name: 1 }]) expect(parseHook(raw)).toBeUndefined();
+    for (const raw of [null, undefined, "x", 7, [], {}, { hook_event_name: "NotAHook" }, { hook_event_name: 1 }]) expect(parseHook(raw)).toBeUndefined();
+  });
+
+  it("parses the CLI's PermissionDenied (A6): the tool and its input, never a PostToolUseFailure alias", () => {
+    const ev = parseHook({ ...base, hook_event_name: "PermissionDenied", tool_name: "Bash", tool_input: { command: "rm -rf /tmp/x" }, reason: "user_reject" });
+    expect(ev).toMatchObject({ kind: "PermissionDenied", toolName: "Bash", summary: "Bash: rm -rf /tmp/x" });
+    // PostToolUseFailure stays its own kind: it is a failed run, not a denial.
+    expect(parseHook({ ...base, hook_event_name: "PostToolUseFailure", tool_name: "Bash" })!.kind).toBe("PostToolUseFailure");
   });
 
   it("caps every string so a huge payload cannot grow the runtime", () => {

@@ -1813,7 +1813,7 @@ export function createDaemon(opts: {
     for (const s of sessions.values())
       if (!items.has(s.id) && !read().linked.get(s.id)?.ownerId) items.set(s.id, { ...s.info(), title: "New session", lastActivity: s.createdAt, archived: false, transcript: false, ...(!s.live() && { live: false as const }), ...read().links(s.id) });
     // TUI Sessions merge here only (R15): their cwd surfaces in the project list through the listed rows.
-    for (const row of tui.list()) items.set(row.id, row as unknown as SessionListItem);
+    for (const row of tui.list()) items.set(row.id, row);
     const listed = [...items.values()];
     // Upgrade from "every transcript cwd is a project": the projects with saved claude-ui state stay, once.
     if (!projects.seeded)

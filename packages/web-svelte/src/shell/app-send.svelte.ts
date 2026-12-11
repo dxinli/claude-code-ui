@@ -1,6 +1,7 @@
 // Send slice: prompts, optimistic bubbles, /clear queue, configure, respond, first send, the new-session draft (App.tsx 398-408, 448, 461-463, 522-524, 688-691, 762-765, 857-858, 1079-1117, 1119-1143, 1879-1967, 2111-2142, 2387-2392, 2436-2450, 2492-2496, 2987-2999, 3407-3424, 3438-3474, 3895).
 import { untrack } from "svelte";
-import { ALL_CAPABILITIES, SESSION_MODES, capabilitiesOf, engineCapabilities, engineOf, permissionModesFor, type CreateResult, type DefaultModeResult, type Engine, type FsSearchResult, type PermissionMode, type PromptResult, type RespondResult, type SearchHit, type SessionInfo, type SetModelResult, type UploadResult, type SessionListItem } from "@claude-ui/protocol";
+import { ALL_CAPABILITIES, SESSION_MODES, capabilitiesOf, engineCapabilities, engineOf, permissionModesFor, tuiTerminalId, type CreateResult, type DefaultModeResult, type Engine, type FsSearchResult, type PermissionMode, type PromptResult, type RespondResult, type SearchHit, type SessionInfo, type SetModelResult, type UploadResult, type SessionListItem } from "@claude-ui/protocol";
+import { draftImageFiles } from "@web/tui-images.ts";
 import type { Request } from "@web/client.ts";
 import { clearing } from "@web/clear.ts";
 import { NEW_TAB_DRAFT, saveDraft } from "@web/drafts.ts";
@@ -284,8 +285,26 @@ export function createSend(app: App): SendSlice {
    * Creates the session in a known project with the chosen start options and sends its first prompt or runs its first bash
    * mode command. Rejects when the session was not created.
    */
-  /** M0: a TUI Session starts in tmux (the real Claude Code TUI in the browser); the typed first
-   *  message is not sent — the user types in the terminal from there on (R16, C1). */
+  /**
+   * A3/R14: the new-session draft's images for a TUI Session. There is no `session.prompt` here: each data URL is stored
+   * through the existing draft-upload channel, and the returned LOCAL PATH is typed into the terminal input (Claude Code
+   * reads the file there). The terminal screen is never parsed (C2). A failure drops the images with an explicit toast.
+   */
+  async function deliverDraftImages(sessionId: string, images: string[]) {
+    const files = draftImageFiles(images);
+    if (!files.length) return;
+    try {
+      for (const file of files) {
+        const { path } = await client().request<UploadResult>({ type: "fs.upload", name: file.name, data: file.data, sessionId });
+        await client().request({ type: "terminal.input", terminalId: tuiTerminalId(sessionId), data: `${path} ` });
+      }
+    } catch {
+      app.ui.setToast(t("tui.imagesDropped"));
+    }
+  }
+
+  /** M0: a TUI Session starts in tmux (the real Claude Code TUI in the browser); the typed first prompt is not sent —
+   *  the user types in the terminal from there on (R16, C1). Its attached images are delivered as paths (A3/R14). */
   async function createTuiSession(cwd: string, first: FirstMessage) {
     const session = await client().request<{ session: SessionListItem }>({ type: "tui.create", name: baseName(cwd), cwd });
     app.conn.infos = { ...app.conn.infos, [session.session.id]: session.session };
@@ -293,6 +312,7 @@ export function createSend(app: App): SendSlice {
     app.ws.openUi(session.session.id);
     app.ws.store.dispatch({ type: "created", id: session.session.id });
     if ("text" in first && first.text) app.ui.setToast(t("tui.createHint"));
+    if ("images" in first && first.images.length) void deliverDraftImages(session.session.id, first.images);
     requestAnimationFrame(() => newPrompt?.focus());
   }
 

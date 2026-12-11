@@ -57,10 +57,15 @@ export function createTerminalArea(ctx: TerminalAreaContext, conn: Connection): 
       if (msg.type === "terminal.input") {
         if (typeof msg.data !== "string") return r.fail("bad_input", "data must be a string");
         if (Buffer.byteLength(msg.data) > MAX_TERMINAL_INPUT_BYTES) return r.fail("too_large", `terminal input larger than ${MAX_TERMINAL_INPUT_BYTES} bytes`);
+        // DESIGN section 4.2's TUI codes: a write that could not be queued is `pty_write_failed`; the queue cap keeps
+        // its own `input_backlog` (the client retries later, DESIGN section 8).
         const err = tuiTerm.write(msg.data);
-        if (err) return r.fail(err, { input_backlog: "the shell has not read the earlier input yet; send again later", unknown_terminal: "the terminal is closed", write_failed: "writing to the terminal failed" }[err]!);
+        if (err) {
+          if (err === "input_backlog") return r.fail(err, "the shell has not read the earlier input yet; send again later");
+          return r.fail("pty_write_failed", "writing to the terminal failed");
+        }
       } else if (msg.type === "terminal.resize") {
-        if (!isSize(msg.cols) || !isSize(msg.rows)) return r.fail("bad_size", "cols and rows must be integers from 1 to 1000");
+        if (!isSize(msg.cols) || !isSize(msg.rows)) return r.fail("resize_invalid", "cols and rows must be integers from 1 to 1000");
         tuiTerm.resize(msg.cols, msg.rows);
       }
       return r.reply({});

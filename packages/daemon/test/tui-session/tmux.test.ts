@@ -38,15 +38,16 @@ describe("tmux adapter command shapes (DESIGN section 7)", () => {
     expect(r.calls[0]).toEqual(["tmux", "-S", "/state/tmux.sock", "-f", "/conf/tmux.conf", "new-session", "-d", "-s", "ccui_1", "-c", "/home/me/repo", "-x", "120", "-y", "36", "cmd"]);
   });
 
-  it("has-session, attach-session, pipe-pane, capture-pane and kill-session take the session target", async () => {
+  it("has-session, attach argv, pipe-pane, capture-pane and kill-session take the session target", async () => {
     const r = recording();
     const a = setup(r.run);
     expect(await a.hasSession("ccui_1")).toBe(true);
-    expect(a.attachSession("ccui_1")).toEqual(["attach-session", "-t", "ccui_1"]);
-    expect(a.pipePane("ccui_1", "/state/ccui_1.fifo")).toEqual(["pipe-pane", "-t", "ccui_1", "-o", "exec cat > '/state/ccui_1.fifo'"]);
+    expect(a.attachArgv("ccui_1")).toEqual(["tmux", "-S", "/state/tmux.sock", "-f", "/conf/tmux.conf", "attach-session", "-t", "ccui_1"]);
+    await a.runPipePane("ccui_1", "/state/ccui_1.fifo");
     expect(await a.capturePane("ccui_1")).toBe("");
     await a.killSession("ccui_1");
-    expect(r.calls.map((c) => c[5])).toEqual(["has-session", "capture-pane", "kill-session"]);
+    expect(r.calls.map((c) => c[5])).toEqual(["has-session", "pipe-pane", "capture-pane", "kill-session"]);
+    expect(r.calls.find((c) => c.includes("pipe-pane"))!.at(-1)).toBe("exec cat > '/state/ccui_1.fifo'");
     expect(r.calls.every((c) => c[0] === "tmux" && c[1] === "-S" && c[2] === "/state/tmux.sock")).toBe(true);
   });
 

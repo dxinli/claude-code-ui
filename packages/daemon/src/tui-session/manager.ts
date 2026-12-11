@@ -66,8 +66,11 @@ export type TuiManagerOptions = TmuxAdapterOptions & {
   cardTtlMs?: number;
 };
 
-/** The registry row the protocol export merges into session.list (Q6: merge only here, listSessions stays SDK, C10). */
-export type TuiSessionRow = Omit<SessionListItem, "mode" | "live"> & { mode: "tui"; live: true };
+/** The registry row the protocol export merges into session.list (Q6: merge only here, listSessions stays SDK, C10).
+ *  A TUI row is a full `SessionListItem` with `mode: "tui"`; the SDK-only fields are filled deliberately below (the defaults
+ *  the row cannot carry), and `live` is left absent on purpose: the wire reads an absent `live` as "a process runs"
+ *  (`live: false` means none), and a TUI row is also never idle-closed (R15). */
+export type TuiSessionRow = SessionListItem & { mode: "tui" };
 
 /** The manager's view of one TUI Session: its persisted fields plus this run's runtime state. */
 export type TuiRecord = {
@@ -145,6 +148,9 @@ export type TuiManager = {
   readonly ready: Promise<void>;
   /** Starts an exited session again in a new tmux session (same Session ID); resume from transcript reality, or `fresh`. */
   restart(sessionId: string, o?: { fresh?: boolean }): Promise<{ session: SessionListItem } | TuiManagerFailure>;
+  /** Closes a running session (R1/R15): kills tmux, stops the runtime, keeps the row/record as exited (restartable, C5).
+   *  `not_running` for an already exited session; the record stays when the tmux kill fails. */
+  closeSession(sessionId: string): Promise<{ session: SessionListItem } | TuiManagerFailure>;
   /** M3: a user title (1..200 characters, trimmed) that wins over the Transcript's; persisted as `userTitle`. */
   rename(sessionId: string, name: string): TuiManagerFailure | undefined;
   /** M3: kills tmux even while running, then removes the record, settings and FIFO; the Transcript stays (C5). */
@@ -475,6 +481,7 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
     id: r.sessionId,
     cwd: r.cwd,
     state: r.state === "exited" ? "idle" : r.live.live,
+    // SDK-only fields a TUI row has no meaning for: the SDK defaults, no Engine/mode choices (R15 hides their UI).
     model: "default",
     permissionMode: "default",
     effort: "default",
@@ -485,7 +492,6 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
     lastActivity: r.createdAt,
     archived: false,
     transcript: false,
-    live: true,
     // The base state on the row itself: a page load or a daemon restart seeds the header from the list, so an exited
     // row shows Restart without waiting for a tui.state frame that reconcile does not send (M1 review).
     tuiState: r.state === "exited" ? "exited" : r.live.live,
@@ -572,8 +578,8 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
     o.addProject?.(rec.cwd);
   };
 
-  /** Drops the runtime of a record (listeners are told nothing extra: the state frame follows) and stops its poll. */
-  const dropRuntime = (rec: TuiRecord) => {
+  /** Every per-record timer (the exit poll, hook health/exit, the debounced transcript check, the card TTL). */
+  const clearTimers = (rec: TuiRecord) => {
     clearInterval(rec.poll);
     rec.poll = undefined;
     clearTimeout(rec.hookExitTimer);
@@ -581,6 +587,11 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
     clearTimeout(rec.transcriptTimer);
     clearTimeout(rec.cardTimer);
     rec.hookExitTimer = rec.hookHealthTimer = rec.transcriptTimer = rec.cardTimer = undefined;
+  };
+
+  /** Drops the runtime of a record (listeners are told nothing extra: the state frame follows) and stops its poll. */
+  const dropRuntime = (rec: TuiRecord) => {
+    clearTimers(rec);
     for (const l of rec.listeners.values()) l.detach?.();
     rec.listeners.clear();
     rec.runtime?.close();
@@ -639,7 +650,7 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
       startDrift();
       startTranscriptPoll();
       tuiLog("session.created", { session: sessionId, state: "running" });
-      return { session: row(rec) as unknown as SessionListItem };
+      return { session: row(rec) };
     } catch (err) {
       // A partial create after new-session: no half-wired session is left behind (tmux killed, nothing registered).
       creating.delete(sessionId);
@@ -665,16 +676,9 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
     if (rec.exitedAt === undefined) rec.exitedAt = now();
     tuiLog("state", { session: rec.sessionId, state: "exited", code: rec.exitCode ?? "unknown" });
     closeCard(rec, "timeout");
-    clearTimeout(rec.hookHealthTimer);
-    rec.hookHealthTimer = undefined;
-    clearTimeout(rec.transcriptTimer);
-    rec.transcriptTimer = undefined;
-    clearTimeout(rec.hookExitTimer);
-    rec.hookExitTimer = undefined;
+    clearTimers(rec);
     const runtime = rec.runtime;
     rec.runtime = undefined;
-    clearInterval(rec.poll);
-    rec.poll = undefined;
     for (const l of rec.listeners.values()) l.detach?.();
     rec.listeners.clear();
     runtime?.close();
@@ -695,7 +699,6 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
           rec.deadNoCode = (rec.deadNoCode ?? 0) + 1;
           if (rec.deadNoCode <= 2) return;
         } else rec.deadNoCode = 0;
-        console.log(`tui ${rec.sessionId}: pane dead (exit ${code ?? "unknown"}); recording the exit`);
         tuiLog("pty.exit", { session: rec.sessionId, code: code ?? "unknown" });
         markExited(rec, code);
       } else rec.deadNoCode = 0;
@@ -785,8 +788,7 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
         try {
           await rebuildLive(rec);
           changed = true;
-        } catch (e) {
-          console.warn(`tui ${rec.sessionId}: reconnect failed, marking it exited:`, e);
+        } catch {
           tuiWarn("reconnect.failed", { session: rec.sessionId });
           rec.runtime = undefined;
           rec.exited = false;
@@ -804,7 +806,6 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
         try {
           await adapter.killSessionQuiet(tmuxNameOf(p.sessionId));
           sweepFifo(p.sessionId);
-          console.log(`tui ${p.sessionId}: dead pane tombstone recorded (exit ${p.exitCode ?? "unknown"}) and cleaned`);
           tuiLog("tombstone.cleaned", { session: p.sessionId, code: p.exitCode ?? "unknown" });
         } catch (e) {
           console.warn(`tui ${p.sessionId}: a dead tombstone stays (kill-session failed):`, e);
@@ -840,7 +841,6 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
         };
         rec.setExited = () => markExited(rec);
         records.set(p.sessionId, rec);
-        console.log(`tui ${p.sessionId}: adopted the tmux session ${tmuxNameOf(p.sessionId)} (no registry row)`);
         tuiLog("session.adopted", { session: p.sessionId, state: "running" });
         try {
           await rebuildLive(rec);
@@ -854,7 +854,7 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
         // Row 6: an orphan in a forbidden cwd is ours to clean (it was ccui_*, never shown).
         try {
           await adapter.killSessionQuiet(p.tmuxName);
-          console.log(`tui: killed the orphan tmux session ${p.tmuxName} (cwd outside the roots: ${p.cwd})`);
+          tuiLog("session.refused", { tmux: p.tmuxName });
         } catch (e) {
           console.warn(`tui: could not kill the orphan ${p.tmuxName}:`, e);
         }
@@ -949,9 +949,11 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
       }
       startDrift();
       startTranscriptPoll();
-      console.log(
-        `tui: reconciled ${entries.length} session(s): ${plans.map((p) => p.kind).join(", ") || "none"}${live.size ? `, ${live.size} live pane(s)` : ""}`,
-      );
+      tuiLog("reconcile", {
+        sessions: entries.length,
+        plans: plans.map((p) => p.kind).join(",") || "none",
+        live: live.size,
+      });
       // The listening event may have fired before this async reconcile finished (hooksReady deferred); the port is
       // known now, so the settings are written here too. hooksReady re-runs it harmlessly.
       if (o.hookBase?.()) applySettings();
@@ -1012,7 +1014,7 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
       commit();
       broadcast({ type: "transcript.changed", sessionId: rec.sessionId });
       if (hadAdoptedTitle) broadcast({ type: "sessions.changed" });
-      console.log(`tui ${rec.sessionId}: Claude Session ID re-reconciled (${old} → ${id})`);
+      tuiLog("drift.reconciled", { session: rec.sessionId, from: old, to: id });
     }
   };
   const startDrift = () => {
@@ -1070,6 +1072,26 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
       // Same for the settings file (best-effort cleanup; the operator can remove a leftover by hand).
     }
     broadcast({ type: "sessions.changed", deleted: sessionId });
+  };
+
+  /** A1: closes a running session on purpose. The tmux session is killed and the runtime stopped, but the record and row
+   *  stay as `exited` (the one exit path broadcasts `tui.state` and commits); the session is restartable and its Claude Code
+   *  Transcript is untouched (C5). Distinct from delete, which removes the record. */
+  const closeSession = async (sessionId: string): Promise<{ session: SessionListItem } | TuiManagerFailure> => {
+    const rec = record(sessionId);
+    if (!rec) return { code: "session_not_found", message: `no TUI session ${sessionId}` };
+    if (rec.state !== "running") return { code: "not_running", message: `TUI session ${sessionId} is not running` };
+    try {
+      await adapter.killSessionQuiet(tmuxNameOf(sessionId));
+    } catch (e) {
+      // tmux may still hold the session: keep it running (the runtime, poll and listeners are untouched) so the operator
+      // can try again rather than seeing an exited row over a live pane.
+      return { code: "tmux_failed", message: String((e as { message?: string }).message ?? e) };
+    }
+    // The poll may have won the race while the kill awaited: markExited is idempotent and keeps its exit code.
+    markExited(rec);
+    broadcast({ type: "sessions.changed" });
+    return { session: row(rec) };
   };
 
   // ---- Restart (plan Q4) --------------------------------------------------------------------------------------------------
@@ -1174,7 +1196,7 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
     broadcastState(rec);
     broadcast({ type: "sessions.changed" });
     startTranscriptPoll();
-    return { session: row(rec) as unknown as SessionListItem };
+    return { session: row(rec) };
   };
 
   // ---- M2: transcript request and hook-settings handoff ---------------------------------------------------------------
@@ -1232,13 +1254,7 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
     // always last-good; the tmux server is detached and survives (the running Attach PTY child included).
     if (closed) return;
     for (const rec of records.values()) {
-      clearInterval(rec.poll);
-      rec.poll = undefined;
-      clearTimeout(rec.hookHealthTimer);
-      clearTimeout(rec.cardTimer);
-      clearTimeout(rec.transcriptTimer);
-      clearTimeout(rec.hookExitTimer);
-      rec.hookHealthTimer = rec.cardTimer = rec.transcriptTimer = rec.hookExitTimer = undefined;
+      clearTimers(rec);
       rec.runtime?.close();
     }
     clearInterval(drift);
@@ -1276,6 +1292,7 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
     start,
     ready,
     restart,
+    closeSession,
     rename,
     delete: remove,
     onFifoChunk: (sessionId, chunk) => record(sessionId)?.runtime?.onFifoChunk(chunk),

@@ -18,6 +18,9 @@ export type TabInfo = {
   groupSides?: boolean;
   /** The session's Engine: named in the tooltip and label of a tab that shows its Side badge. */
   engine?: Engine;
+  /** A TUI Session's mode badge (R11) and its base state (an exited tab offers Restart; a running one Close session). */
+  mode?: "sdk" | "tui";
+  tuiState?: "running" | "needs_input" | "idle" | "exited";
   /** "<project> · <branch>" of a session in a linked worktree: a tooltip line. */
   worktree?: string; state?: SessionState; compactGate?: QuickCompactGate; unread: boolean; archived?: boolean;
   transcript?: boolean;

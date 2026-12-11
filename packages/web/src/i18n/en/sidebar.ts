@@ -15,6 +15,7 @@ export default {
   "sidebar.action.deleteFirst": "Delete… (stop it first)",
   "sidebar.action.delete": "Delete…",
   "sidebar.action.restart": "Restart",
+  "sidebar.action.closeSession": "Close session",
   // sidebar.tsx and shared
   "sidebar.actionsFor": "Actions for {name}",
   "sidebar.actions": "Actions",

@@ -30,8 +30,15 @@ export function createSplit(app: App): SplitSlice {
     const total = (row ? area.w : area.h) - 8;
     return ratioFor(sp.ratio * total, total, row ? SPLIT_MIN_W : SPLIT_MIN_H);
   });
-  /** Both splits render (a loading session shows its skeleton in its split, GH-774). */
-  const splitShown = $derived(splitOn && splitShowable(split()!.ids, { listed: (id) => !!app.ws.sessionOf(id), ready: (id) => !!app.ws.viewOf(id) || app.ws.loadingTab(id) }));
+  /** Both splits render (a loading session shows its skeleton in its split, GH-774). A TUI Session has no SessionView:
+   *  its terminal pane is ready as soon as its row is listed (R12, C1). */
+  const splitShown = $derived(
+    splitOn &&
+      splitShowable(split()!.ids, {
+        listed: (id) => !!app.ws.sessionOf(id),
+        ready: (id) => app.ws.sessionOf(id)?.mode === "tui" || !!app.ws.viewOf(id) || app.ws.loadingTab(id),
+      }),
+  );
   const visibleIds = $derived<string[]>([...(splitOn ? split()!.ids : [app.ws.activeId]), ...app.docks.dockedVisible].filter((id): id is string => !!id));
   const inSplit = (id: string) => splitShown && split()!.ids.includes(id);
   /** On screen: in the shown split, else the active tab. */
@@ -77,6 +84,8 @@ export function createSplit(app: App): SplitSlice {
       if (app.conn.status !== "connected" || !app.conn.listLoaded || !splitOn) return;
       for (const id of split()!.ids) {
         if (id === app.ws.activeId || !isSession(id) || app.conn.follows.views()[id] || app.conn.failedTabs.has(id) || !app.ws.sessionOf(id)) continue;
+        // A TUI Session has no SDK subscribe: its terminal pane mounts by itself (C1/C13).
+        if (app.ws.sessionOf(id)?.mode === "tui") continue;
         app.conn.follows.ensure(id, { hold: true });
       }
     },

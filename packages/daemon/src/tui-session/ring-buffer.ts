@@ -2,11 +2,11 @@
 // reliably UTF-8 and a string round-trip would mangle them (the terminal.output wire convention carries base64 for `tui:` ids).
 // Trimming cuts where no escape sequence or code point can be split: after a newline, at an ESC start, at a UTF-8 start.
 import { Buffer } from "node:buffer";
+import { MAX_TUI_FRAME_BYTES, TUI_RING_BUFFER_BYTES } from "@claude-ui/protocol";
 
-/** The default Live Output ring size (ADR-0007): 1 MiB, configurable per manager. */
-export const TUI_RING_BUFFER_BYTES = 1024 * 1024;
-/** One merged output frame, before base64 (DESIGN section 8): 255 KiB raw is at most 256 KiB base64 as a JSON string frame. */
-export const MAX_TUI_FRAME_BYTES = 256 * 1024;
+// The wire's own caps (the protocol package is the single source): the ring is 1 MiB (ADR-0007), one merged output frame is
+// at most 256 KiB before base64 (DESIGN section 8). Re-exported for the daemon's modules and tests.
+export { MAX_TUI_FRAME_BYTES, TUI_RING_BUFFER_BYTES };
 /** floor(MAX_TUI_FRAME_BYTES * 3 / 4): 3 UTF-8 bytes per base64 char, so a raw frame of this size stays within the wire limit. */
 export const MAX_RAW_FRAME_BYTES = Math.floor((MAX_TUI_FRAME_BYTES * 3) / 4);
 

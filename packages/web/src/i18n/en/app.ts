@@ -987,7 +987,10 @@ export default {
   "tui.sessionMode": "Mode",
   "tui.newSessionDefault": "TUI",
   "tui.closeTab": "Close tab",
-  "tui.createHint": "The TUI session is starting — type in the terminal; the first message is not sent.",
+  "tui.closeSession": "Close session",
+  "tui.closed": "Session closed; Restart resumes it.",
+  "tui.createHint": "The TUI session is starting — type in the terminal; the typed message is not sent (attached images are delivered as file paths).",
+  "tui.imagesDropped": "Could not attach the image(s); nothing was sent.",
   // tui-session (M1): restarting an exited session
   "tui.restart": "Restart",
   "tui.restartFresh": "New conversation",

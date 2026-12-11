@@ -6,13 +6,14 @@ export type HookEventKind =
   | "UserPromptSubmit"
   | "PreToolUse"
   | "PermissionRequest"
+  | "PermissionDenied"
   | "PostToolUse"
   | "PostToolUseFailure"
   | "Stop"
   | "SubagentStop"
   | "SessionEnd";
 
-const KINDS = new Set<string>(["SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse", "PostToolUseFailure", "Stop", "SubagentStop", "SessionEnd"]);
+const KINDS = new Set<string>(["SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "PermissionDenied", "PostToolUse", "PostToolUseFailure", "Stop", "SubagentStop", "SessionEnd"]);
 
 /** The longest field kept: paths, ids and tool names are far shorter; a hostile payload must not grow the daemon's heap. */
 export const HOOK_FIELD_MAX = 512;

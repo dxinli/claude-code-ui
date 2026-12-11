@@ -35,7 +35,12 @@
     viewKey: string;
     title: string;
     cwd: string;
+    /** The focused pane: only it sends input/resize (`focusedOnly`) and takes the keyboard focus. */
     active: boolean;
+    /** On screen. Defaults to `active`: a split's non-focused pane is visible without being active (C4). */
+    visible?: boolean;
+    /** False: no attach, input or resize (an exited TUI Session keeps its last screen). */
+    enabled?: boolean;
     focusShell: { current: boolean };
     focusTick: number;
     /** Bumped to attach again without a reconnect (the TUI Session restarted: a new runtime behind the same xterm). */
@@ -57,7 +62,9 @@
     /** The latch was used (or the next key was not a letter): the pane clears it. */
     onCtrlConsumed?: () => void;
   }
-  let { status, title, cwd, active, focusShell, focusTick, reattachTick, focusedOnly = false, onSend, viewKey, attach, subscribeOutput, replay, input, resize, detach, controller = $bindable(undefined), ctrlLatched = false, onCtrlConsumed }: Props = $props();
+  let { status, title, cwd, active, visible, enabled = true, focusShell, focusTick, reattachTick, focusedOnly = false, onSend, viewKey, attach, subscribeOutput, replay, input, resize, detach, controller = $bindable(undefined), ctrlLatched = false, onCtrlConsumed }: Props = $props();
+  // A pane that is on screen but not focused still renders its terminal; it just never drives input/size (C4).
+  const shown = $derived(visible ?? active);
 
   let box = $state.raw<HTMLDivElement>();
   let wrap = $state.raw<HTMLDivElement>();
@@ -157,7 +164,7 @@
       };
       // Typed while offline it would arrive late, out of context: dropped. A focusedOnly pane (the TUI) sends only while active.
       tm.onData((data) => {
-        if (status !== "connected" || (focusedOnly && !active)) return;
+        if (status !== "connected" || !enabled || (focusedOnly && !active)) return;
         // The key bar's Ctrl latch: one typed letter becomes its control byte (^A .. ^Z), then the latch clears.
         if (ctrlLatched) {
           onCtrlConsumed?.();
@@ -166,7 +173,7 @@
         for (const part of inputParts(data)) input(part);
       });
       tm.onResize(({ cols, rows }) => {
-        if (status !== "connected" || (focusedOnly && !active)) return;
+        if (status !== "connected" || !enabled || (focusedOnly && !active)) return;
         resize(cols, rows);
       });
       tm.onSelectionChange(() => ((selSeq += 1), (hasSel = tm.hasSelection())));
@@ -219,7 +226,9 @@
     const s = status;
     const v0 = term;
     reattachTick; // a restart replaces the runtime behind this view: attach again, no reconnect needed
-    if (s !== "connected" || !v0) return;
+    // An exited TUI Session attaches nothing (A5). Untracked: the enabled flip on its own must not attach; the restart's
+    // reattachTick is the one re-attach path (the existing view stays mounted while exited).
+    if (s !== "connected" || !v0 || !untrack(() => enabled)) return;
     const seq = ++attachSeq;
     untrack(() =>
       attach().then(
@@ -277,7 +286,7 @@
        Chromium), which pushed a 51-column row 3px past its clip and cut the last glyph; the glyphs' own advance is the cell width. -->
   <ContextMenuTrigger>
     {#snippet child({ props })}
-      <div {...props} class="min-h-0 flex-1 px-3.5 py-2 {active ? '' : 'hidden'}" data-testid="terminal-view" bind:this={wrap} oncontextmenucapture={(e) => keepRightClick(e) && e.stopPropagation()}>
+      <div {...props} class="min-h-0 flex-1 px-3.5 py-2 {shown ? '' : 'hidden'}" data-testid="terminal-view" bind:this={wrap} oncontextmenucapture={(e) => keepRightClick(e) && e.stopPropagation()}>
         <div bind:this={box} class="size-full [&_.xterm-rows]:[letter-spacing:0]!"></div>
       </div>
     {/snippet}
