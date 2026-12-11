@@ -56,6 +56,7 @@ import { listModels, queuedQuery, type QuestionStore, Session, type SessionSetti
 import { createTerminals } from "./terminals.ts";
 import { claudeBin } from "./claude-bin.ts";
 import { createTuiManager, type TuiManager } from "./tui-session/manager.ts";
+import { createHookEndpoint, type HookEndpoint } from "./tui-hooks/endpoint.ts";
 import { ConfigError, createConfig, runCli, timed, type CliRunner} from "./config.ts";
 import { createPlugins } from "./plugins.ts";
 import { addonAssetHeaders, addonHeaders, createAddons } from "./addons.ts";
@@ -2398,9 +2399,12 @@ export function createDaemon(opts: {
     stream.pipe(res);
   };
 
+  /** The M2 hook route runs in the ladder before `/auth` and static files; assigned once the manager exists. */
+  let handleHook: HookEndpoint | undefined;
   const http = createServer((req, res) => {
     let path: string;
     const rawPath = (req.url ?? "/").split("?")[0] ?? "";
+    if (handleHook?.(req, res)) return;
     if (rawPath === "/opencode-mcp") return void serveOpenCodeMcp(req, res).catch((err) => (console.error("opencode-mcp failed:", (err as Error).message), res.headersSent || res.writeHead(500), res.end()));
     if (rawPath.startsWith("/media/")) {
       const m = /^\/media\/([0-9a-f]{32})\/[^/]*$/.exec(rawPath);
@@ -2531,7 +2535,21 @@ export function createDaemon(opts: {
       claudeBin: () => opts.claudeBin ?? claudeBin(),
       broadcast,
       addProject,
+      // M2: the loopback base URL is known only after listen; settings are (re)written then by hooksReady().
+      hookBase: () => {
+        const a = http.address();
+        return a && typeof a === "object" ? `http://127.0.0.1:${a.port}` : undefined;
+      },
+      // M2: the timeline reader reuses the daemon's incremental transcript read (read-only, C5).
+      mainOf: (ref) => readTranscript(ref.id, ref.cwd).then((t) => t.main),
     });
+  // The M2 loopback hook endpoint (ADR-0008): per-session token, in-memory state update, no await on the CLI's path.
+  handleHook = createHookEndpoint({
+    hook: (sessionId, token, payload) => tui.hook(sessionId, token, payload),
+    sameMachine,
+    log: (message) => console.log(message),
+  });
+  http.once("listening", () => tui.hooksReady?.());
   // The startup reconcile (ADR-0002): fire-and-forget, never blocks `listen`; a browser connecting mid-reconcile gets
   // the rows on `sessions.changed`. It never attaches or resumes (A1 step 4).
   void tui.start?.().catch((e: unknown) => console.error("tui: startup reconcile failed:", e));

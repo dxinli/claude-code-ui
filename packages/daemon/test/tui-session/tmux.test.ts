@@ -132,6 +132,19 @@ describe("tmux start command (DESIGN section 7)", () => {
     }
   });
 
+  it("passes --settings before --session-id/--resume, quoting the path", () => {
+    const settingsFile = "/state/settings/session.json";
+    const fresh = startCommand({ cwd: "/w/x", claudeBin: "claude", sessionId: "s1", resume: "new", settingsFile });
+    expect(fresh).toContain("--settings");
+    expect(fresh).toContain(settingsFile);
+    expect(fresh.indexOf("--settings")).toBeLessThan(fresh.indexOf("--session-id"));
+    const resumed = startCommand({ cwd: "/w/x", claudeBin: "claude", sessionId: "s1", resume: "s1", settingsFile });
+    expect(resumed.indexOf("--settings")).toBeLessThan(resumed.indexOf("--resume"));
+    // A state dir with an apostrophe stays one shell word inside the outer -c script.
+    const tricky = startCommand({ cwd: "/w/x", claudeBin: "claude", sessionId: "s1", resume: "new", settingsFile: "/state/settings/it's/session.json" });
+    if (posix) for (const cmd of [fresh, resumed, tricky]) expect(spawnSync("/bin/sh", ["-n", "-c", cmd], { encoding: "utf8" }).status).toBe(0);
+  });
+
   it.runIf(posix)("the login shell receives -l -i -c and the exact script, resume included", () => {
     // The whole point of quoting the script once: $SHELL's argv is the script verbatim, whatever quotes it holds.
     const dir = mkdtempSync(join(tmpdir(), "tui-start-"));

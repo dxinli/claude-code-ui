@@ -40,7 +40,7 @@ const setup = (run: TmuxRunner, isRemoving: (cwd: string) => boolean = () => fal
   const conn = { ws: { bufferedAmount: 0 } as never, send: (m: ServerMessage) => sent.push(m), sameHost: true, sameBrowser: true, fromHub: false, nonceFor: () => "" };
   const projects: string[] = [];
   const area = createTuiArea({ allowed: (p) => (p === REAL ? REAL : undefined), isRemoving, tui, addProject: (cwd) => projects.push(cwd) }, conn);
-  const call = async (type: "tui.create" | "tui.attach" | "tui.detach" | "tui.restart", msg: Record<string, unknown>) => {
+  const call = async (type: "tui.create" | "tui.attach" | "tui.detach" | "tui.restart" | "tui.transcript", msg: Record<string, unknown>) => {
     sent.length = 0;
     const r: Respond = {
       reply: (result) => (sent.push({ type: "reply", reqId: "1", result })),
@@ -133,5 +133,17 @@ describe("tui.restart gates a worktree being removed (M1 review #10)", () => {
     );
     await tui.start();
     expect(await call("tui.restart", { sessionId: ID })).toMatchObject([{ type: "error", code: "worktree_removing" }]);
+  });
+});
+
+describe("tui.transcript through the area", () => {
+  it("replies the read-only page for a session and refuses unknown ids and bad paging", async () => {
+    const { tui, call } = setup(recording().run);
+    const created = await tui.create({ cwd: REAL, name: "demo" });
+    const sessionId = (created as { session: { id: string } }).session.id;
+    expect(await call("tui.transcript", { sessionId })).toMatchObject([{ type: "reply", result: { parts: [] } }]);
+    expect(await call("tui.transcript", { sessionId: "nope" })).toMatchObject([{ type: "error", code: "session_not_found" }]);
+    expect(await call("tui.transcript", { sessionId, limit: 0 })).toMatchObject([{ type: "error", code: "bad_request" }]);
+    expect(await call("tui.transcript", { sessionId, limit: 301 })).toMatchObject([{ type: "error", code: "bad_request" }]);
   });
 });

@@ -57,7 +57,12 @@ const setup = (o: Partial<TuiManagerOptions> = {}) => {
     ...o,
   });
   const registry = join(dir, "tui-sessions.json");
-  const rows = (): TuiMeta[] => JSON.parse(readFileSync(registry, "utf8")).sessions;
+  // The M2 hookToken is covered by registry.test.ts / manager-hooks.test.ts; these M1 row assertions compare the metadata.
+  const rows = (): TuiMeta[] =>
+    JSON.parse(readFileSync(registry, "utf8")).sessions.map((r: TuiMeta) => {
+      delete r.hookToken;
+      return r;
+    });
   const seed = (sessions: TuiMeta[]) => writeFileSync(registry, JSON.stringify({ version: 1, sessions }), { mode: 0o600 });
   const projectsDir = join(dir, "projects");
   /** A transcript of `id` in ROOT, mtime now (the newest) unless `ageMs`. */

@@ -228,14 +228,18 @@ export const startCommand = ({
   claudeBin,
   sessionId,
   resume,
+  settingsFile,
 }: {
   cwd: string;
   claudeBin: string;
   sessionId: string;
   /** `true` or a Claude Session ID: resume that conversation (`--resume`); absent or "new": start `--session-id <sessionId>`. */
   resume?: string | boolean;
+  /** M2: the per-session hook settings file, merged by the CLI (`--settings`). */
+  settingsFile?: string;
 }): string => {
   const resumed = resume === true || (typeof resume === "string" && resume !== "new");
-  const script = `cd ${quote(cwd)} && exec ${quote(claudeBin)} ${resumed ? `--resume ${quote(sessionId)}` : `--session-id ${quote(sessionId)}`}`;
+  const settings = settingsFile ? `--settings ${quote(settingsFile)} ` : "";
+  const script = `cd ${quote(cwd)} && exec ${quote(claudeBin)} ${settings}${resumed ? `--resume ${quote(sessionId)}` : `--session-id ${quote(sessionId)}`}`;
   return `unset PATH; exec "$SHELL" -lic ${quote(script)}`;
 };
