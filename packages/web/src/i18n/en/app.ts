@@ -981,4 +981,11 @@ export default {
   "app.discussion.putBack": "Put my message back in the prompt box",
   "app.discussion.switchTitle": "End the discussion on the other reply first?",
   "app.discussion.switchConfirm": "End and start",
+  // tui-session (M0)
+  "tui.mode": "TUI",
+  "tui.attached": "Attached",
+  "tui.sessionMode": "Mode",
+  "tui.newSessionDefault": "TUI",
+  "tui.closeTab": "Close tab",
+  "tui.createHint": "The TUI session is starting — type in the terminal; the first message is not sent.",
 } as const;
