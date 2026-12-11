@@ -539,8 +539,6 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
   /** Starts the runtime: capture-pane seeds the ring before any live draw (Q6.7), then the Attach PTY and the FIFO reader.
    *  `capture`: the screen read by the caller before it touched the pane's pipe (the reconcile), else read here. */
   const startRuntime = async (rec: TuiRecord, capture?: string) => {
-    // A previous runtime still closing (its queued chunks arrive after markExited): it must not fan them out to tabs.
-    dropRuntime(rec);
     const holder = { rec };
     const runtime = wireRuntime(rec, holder);
     let screen = capture ?? "";
@@ -663,7 +661,6 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
     rec.poll = undefined;
     for (const l of rec.listeners.values()) l.detach?.();
     rec.listeners.clear();
-    // The runtime's queued FIFO chunks may still be read after close(): they land in the ring, never reach a tab (M3 review).
     runtime?.close();
     commit();
     // A SessionEnd already announced the exit; only the poll/hookless path broadcasts it.
