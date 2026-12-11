@@ -264,6 +264,6 @@
     <p role="alert" class="shrink-0 border-b px-3.5 py-1 text-destructive text-xs">{error}</p>
   {/if}
   {#each terminals as tab (tab.id)}
-    <TerminalView {client} {status} id={tab.id} title={tab.title} {cwd} {onSend} active={tab.id === activeId} {focusShell} {focusTick} onInputError={(m) => (error = m)} />
+    <TerminalView {client} {status} viewKey={tab.id} id={tab.id} title={tab.title} {cwd} {onSend} active={tab.id === activeId} {focusShell} {focusTick} onInputError={(m) => (error = m)} />
   {/each}
 </div>

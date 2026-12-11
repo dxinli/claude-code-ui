@@ -18,7 +18,8 @@
   interface Props {
     id: string;
     s: SessionInfo;
-    v: SessionView;
+    /** The SDK view; absent for a TUI Session (its pane is the terminal, C1). */
+    v?: SessionView;
     pend: Pending[] | undefined;
     o?: Partial<ComponentProps<typeof SessionPane>>;
   }
@@ -32,6 +33,20 @@
   };
 </script>
 
+{#if s.mode === "tui"}
+  <!-- TUI Session (ADR-0006): the terminal pane, no SDK view (C1/C13). Lazy: xterm stays out of the entry chunk. -->
+  {#await import("@/tui-session/session-pane-tui.svelte") then m}
+    <m.default
+      {id}
+      {s}
+      client={app.conn.client!}
+      status={app.conn.status}
+      tuiState={app.conn.tuiStates[s.id]}
+      active={id === app.ws.activeId}
+      onCloseTab={() => app.ws.close(s.id)}
+    />
+  {/await}
+{:else}
 <SessionPane
   scrollKey={app.ws.scrollKeys[id] ?? 0}
   insert={id === app.ws.activeId ? app.send.insert : undefined}
@@ -65,7 +80,7 @@
   session={s}
   coordinator={app.ws.isCoordinator(id)}
   place={worktreeName(s.cwd, app.conn.worktrees)}
-  view={v}
+  view={v!}
   pending={pend}
   models={app.conn.modelsOf(engineOf(s), s.cwd)}
   {...app.conn.modelFooterProps(engineOf(s), s.cwd)}
@@ -75,9 +90,9 @@
   onRetryAgents={() => void request({ type: "session.agents", cwd: s.cwd, engine: engineOf(s), sessionId: s.id }).catch(() => {})}
   onEffort={(effort) => app.send.configure({ type: "session.setEffort", sessionId: s.id, effort })}
   onUpload={app.send.upload(() => ({ sessionId: s.id }), s.cwd)}
-  onPrompt={app.send.promptOf(s, v, pend)}
+  onPrompt={app.send.promptOf(s, v!, pend)}
   onColdSetting={(mode) => void request({ type: "settings.set", patch: { sessions: { coldCacheCompact: mode } } }).catch((e) => (app.conn.error = (e as Error).message))}
-  onBash={(command) => (app.conn.connected ? (tipCommitInChanges(command, v), request({ type: "session.bash", sessionId: s.id, command })) : Promise.reject(down()))}
+  onBash={(command) => (app.conn.connected ? (tipCommitInChanges(command, v!), request({ type: "session.bash", sessionId: s.id, command })) : Promise.reject(down()))}
   onQueue={(text, images) => app.send.queueRequest({ type: "session.enqueue", sessionId: s.id, text, images })}
   onDequeue={(itemId) => app.send.queueRequest<{ text: string; images: string[]; bash?: boolean }>({ type: "session.dequeue", sessionId: s.id, itemId })}
   onSendQueued={(itemId) => app.send.queueRequest({ type: "session.sendQueued", sessionId: s.id, itemId })}
@@ -88,13 +103,13 @@
   onMedia={(partId, index) => request<MediaResult>({ type: "session.media", sessionId: s.id, partId, index }).then((r) => r.dataUrl)}
   onFileImage={(path, cwd) => app.conn.fileImage(path, cwd, s.id)}
   onArtifactPreview={(partId) => request<ArtifactPreviewResult>({ type: "artifact.preview", sessionId: s.id, partId })}
-  onArtifactTab={(partId) => (app.paneTab.openArtifactTab(s.id, partId), offer("artifactsPane", { artifacts: sessionArtifacts(app.conn.follows.views()[s.id] ?? v).length, paneSeen: recSeen("artifactsPane") > 0 }, () => app.panels.showArtifacts(s.id)))}
+  onArtifactTab={(partId) => (app.paneTab.openArtifactTab(s.id, partId), offer("artifactsPane", { artifacts: sessionArtifacts(app.conn.follows.views()[s.id] ?? v!).length, paneSeen: recSeen("artifactsPane") > 0 }, () => app.panels.showArtifacts(s.id)))}
   onRespond={(requestId, answer) => app.send.respond(requestId, answer)}
   onSearch={app.send.search(s.cwd)}
   onDialog={(d, arg) => app.cmds.openDialog(d, arg)}
   onAside={capabilitiesOf(s).fork ? (q) => app.asides.openAside(s.id, q) : undefined}
   onQuickCompact={() => app.asides.requestQuickCompact(s.id)}
-  quickCompacting={app.asides.compactingIds.has(s.id) || !!v.compacting}
+  quickCompacting={app.asides.compactingIds.has(s.id) || !!v!.compacting}
   onShells={() => app.cmds.openShells(s.id)}
   signalOnly={app.send.signalOnly}
   onAnswer={(requestId, answers, choices) => app.send.answer(requestId, answers, choices)}
@@ -102,3 +117,4 @@
   onGitStatus={() => (app.conn.connected ? request<GitStatusResult>({ type: "git.status", cwd: s.cwd }).then((r) => (noteRefs(s.cwd, r.status?.refs), r.status)) : Promise.reject(down()))}
   {...o}
 />
+{/if}

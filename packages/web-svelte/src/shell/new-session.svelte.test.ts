@@ -66,6 +66,8 @@ const pick = async (item: HTMLElement) => {
   if (item.isConnected) item.click();
   await settle();
 };
+/** The new-session tab defaults to the TUI mode (R16): pick SDK for these SDK-journey tests. */
+const pickSdk = () => act(async () => document.querySelector('[data-testid="session-mode-sdk"]')!.dispatchEvent(new MouseEvent("click", { bubbles: true })));
 const key = (box: HTMLElement, init: KeyboardEventInit) => act(async () => void box.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, ...init })));
 
 it("the new-session tab has the session prompt toolbar; the first prompt starts the session with the chosen mode", async () => {
@@ -76,6 +78,7 @@ it("the new-session tab has the session prompt toolbar; the first prompt starts 
   expect(el.querySelector('[data-testid="mode-select"]')?.textContent).toContain("Edit automatically");
   await type(box, "hello");
   await key(box, { key: "Enter" });
+  await pickSdk();
   expect(onStart).toHaveBeenCalledWith("/p/a", { model: "default", mode: "acceptEdits", effort: "default" }, { text: "hello", images: [] });
 });
 
@@ -83,6 +86,7 @@ it("a failed start keeps the draft; the error goes away when the project changes
   const { el, box, rerender } = await render({ onStart: () => Promise.reject(new Error("outside the allowlisted roots")) });
   await type(box, "hello");
   await key(box, { key: "Enter" });
+  await pickSdk();
   expect(box.value).toBe("hello");
   expect(el.querySelector('[data-testid="prompt-error"]')?.textContent).toContain("outside the allowlisted roots");
   await rerender({ cwd: "/p/b" });
@@ -178,6 +182,7 @@ it('"!" in the first prompt box is bash mode: Enter starts the session with the 
   expect(el.querySelector('[data-testid="bash-mode"]')).not.toBeNull();
   await type(box, "  ls -la ");
   await key(box, { key: "Enter" });
+  await pickSdk();
   expect(onStart).toHaveBeenCalledWith("/p/a", { model: "default", mode: "acceptEdits", effort: "default" }, { command: "ls -la" });
   expect(el.querySelector('[data-testid="bash-mode"]')).toBeNull();
   await rerender({ cwd: undefined });
@@ -190,6 +195,7 @@ it("a failed first command keeps it in bash mode with the error", async () => {
   await key(box, { key: "!" });
   await type(box, "ls");
   await key(box, { key: "Enter" });
+  await pickSdk();
   expect(box.value).toBe("ls");
   expect(el.querySelector('[data-testid="bash-mode"]')).not.toBeNull();
   expect(el.querySelector('[data-testid="prompt-error"]')?.textContent).toContain("Command not run: outside the allowlisted roots");
@@ -260,11 +266,13 @@ it("/mcp alone opens the MCP servers dialog instead of starting a session; the p
   await type(box, "/mc");
   expect(el.textContent).toContain("Configure Model Context Protocol servers");
   await key(box, { key: "Enter" });
+  await pickSdk();
   expect(onDialog).toHaveBeenCalledWith("mcp");
   expect(onStart).not.toHaveBeenCalled();
   expect(box.value).toBe("");
   await type(box, "/mcp please");
   await key(box, { key: "Enter" });
+  await pickSdk();
   expect(onStart).toHaveBeenCalledTimes(1);
 });
 
@@ -275,9 +283,11 @@ it("/skills and /help alone open the Slash commands dialog instead of starting a
   await type(box, "/ski");
   expect(el.textContent).toContain("List available skills");
   await key(box, { key: "Enter" });
+  await pickSdk();
   expect(onDialog).toHaveBeenLastCalledWith("skills");
   await type(box, "/help");
   await key(box, { key: "Enter" });
+  await pickSdk();
   expect(onDialog).toHaveBeenLastCalledWith("skills");
   expect(onStart).not.toHaveBeenCalled();
   expect(box.value).toBe("");
@@ -401,6 +411,7 @@ it("GH-684: an OpenCode draft fetches the agents of its folder, shows build, and
   expect(el.querySelector('[data-testid="mode-select"]')?.textContent).toContain("Ask");
   await type(box, "hi");
   await key(box, { key: "Enter" });
+  await pickSdk();
   expect(onStart).toHaveBeenCalledWith("/p/a", expect.objectContaining({ engine: "opencode", agent: "plan", mode: "default" }), { text: "hi", images: [] });
   // The same list feeds the `@` picker: the subagent is a row, picking it inserts `@explore `.
   await type(box, "@ex");
@@ -493,6 +504,7 @@ it("Run session in lists the chosen project's worktrees inside the roots; a pick
   expect(texts).not.toContain("a-wt");
   await type(box, "hi");
   await key(box, { key: "Enter" });
+  await pickSdk();
   expect(onStart).toHaveBeenCalledWith("/p/a-wt", { model: "default", mode: "default", effort: "default" }, { text: "hi", images: [] });
 });
 
@@ -526,11 +538,13 @@ it("while the worktree is being created the first prompt is held: 'Creating work
   expect(collapse(el.querySelector('[data-testid="external-turn"]')?.textContent)).toBe("Creating worktree…");
   await type(box, "hi");
   await key(box, { key: "Enter" });
+  await pickSdk();
   expect(onStart).not.toHaveBeenCalled();
   expect(box.value).toBe("hi");
   await rerender({ worktreeJob: undefined, cwd: "/p/a-wt" });
   expect(el.querySelector('[data-testid="external-turn"]')).toBeNull();
   await key(box, { key: "Enter" });
+  await pickSdk();
   expect(onStart).toHaveBeenCalledWith("/p/a-wt", { model: "default", mode: "default", effort: "default" }, { text: "hi", images: [] });
 });
 
@@ -541,6 +555,7 @@ it("a failed creation shows the git error and keeps the draft on the project", a
   expect(el.querySelector('[data-testid="external-turn"]')).toBeNull();
   await type(box, "hi");
   await key(box, { key: "Enter" });
+  await pickSdk();
   expect(onStart).toHaveBeenCalledWith("/p/a", expect.anything(), { text: "hi", images: [] });
 });
 
@@ -551,10 +566,12 @@ it("/resume alone or with text opens the session search instead of starting a se
   await type(box, "/res");
   expect(el.textContent).toContain("Resume a previous session");
   await key(box, { key: "Enter" });
+  await pickSdk();
   expect(onDialog).toHaveBeenLastCalledWith("resume");
   expect(box.value).toBe("");
   await type(box, "/resume login bug");
   await key(box, { key: "Enter" });
+  await pickSdk();
   expect(onDialog).toHaveBeenLastCalledWith("resume", "login bug");
   expect(onStart).not.toHaveBeenCalled();
 });
@@ -596,6 +613,7 @@ it("keyboard opens the engine chip and picks OpenCode; effort picker hides, sess
   expect(el.querySelector('[data-testid="effort-select"]')).toBeNull();
   await type(box, "hi");
   await key(box, { key: "Enter" });
+  await pickSdk();
   expect(onStart).toHaveBeenCalledWith("/p/a", expect.objectContaining({ engine: "opencode", model: "default" }), { text: "hi", images: [] });
 });
 
@@ -612,6 +630,7 @@ it("an opencode_missing create error shows inline under the chips with a button 
   expect(el.querySelector('[data-testid="engine-error"]')).toBeNull();
   await type(box, "hi");
   await key(box, { key: "Enter" });
+  await pickSdk();
   const alert = el.querySelector<HTMLElement>('[data-testid="engine-error"]')!;
   expect(alert.getAttribute("role")).toBe("alert");
   expect(alert.textContent).toContain("OpenCode not found");
