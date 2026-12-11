@@ -5,6 +5,7 @@
 //   key-to-echo p50/p95 (keydown -> the echo painted), output-to-paint p50/p95 (frame received -> painted),
 //   reconnect (network down -> connected and a new frame), replay first screen (navigation -> terminal painted),
 //   and, with --duration-min > 0, browser heap/daemon RSS over that load at 24x80 @ 30 fps + long tasks.
+// Extras (always): one 8 MiB burst, a 390x844 phone viewport, and three concurrent 24x80 @ 30 fps sessions.
 // CDP `Network.emulateNetworkConditions` adds --latency-ms per hop; the measured request RTT is reported (30-50 ms is
 // Tailscale-class). Raw JSON stays under --report-dir (default a throwaway dir); only the summary goes in the repo.
 import { execFileSync } from "node:child_process";
@@ -117,8 +118,9 @@ await proxy.listen();
 const port = proxy.port();
 const base = `http://127.0.0.1:${port}`;
 
-/** One request on a harness WebSocket (the TUI session is created outside the page). */
-const harness = await (async () => {
+/** One request on a harness WebSocket (the TUI session is created outside the page). A dead socket answers `timeout`,
+ *  so a reconnect test that cut every proxied connection cannot leave an awaiting request hanging forever. */
+const connectHarness = async () => {
   const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, [WS_PROTOCOL, `${TOKEN_PROTOCOL_PREFIX}${token}`], { origin: base });
   await new Promise<void>((r, j) => (ws.once("open", r), ws.once("error", j)));
   const pending = new Map<string, (m: unknown) => void>();
@@ -129,11 +131,13 @@ const harness = await (async () => {
   const request = (msg: Record<string, unknown>) =>
     new Promise<{ type: string; code?: string; result?: { session?: { id: string } } }>((r) => {
       const reqId = Math.random().toString(36);
-      pending.set(reqId, (m) => r(m as never));
+      const timer = setTimeout(() => (pending.delete(reqId), r({ type: "timeout" })), 15_000);
+      pending.set(reqId, (m) => (clearTimeout(timer), r(m as never)));
       ws.send(JSON.stringify({ ...msg, reqId }));
     });
   return { ws, request };
-})();
+};
+let harness = await connectHarness();
 const created = await harness.request({ type: "tui.create", name: "budgets", cwd: project });
 const sessionId = created.result?.session?.id;
 if (!sessionId) throw new Error(`tui.create failed: ${JSON.stringify(created)}`);
@@ -448,6 +452,9 @@ for (let i = 0; i < 3; i++) {
   reconnects.push(r);
   console.log(`reconnect ${i + 1}: ${r.fromOfflineMs} ms until connected + new frame (${r.wallMs} ms including the 400 ms cut)`);
 }
+// `proxy.cut()` destroys every proxied connection, the harness's own included: open a fresh one for the extras below.
+harness.ws.close();
+harness = await connectHarness();
 const replays: { attachToFirstScreenMs: number; navigationToFirstScreenMs: number }[] = [];
 for (let i = 0; i < 3; i++) {
   await sleep(500);
@@ -494,6 +501,124 @@ if (opt.durationMin > 0) {
   console.log(`memory: heap ${base.heapMB} -> ${last.heapMB} MB (${round(heapGrowth)}%), rss ${base.rssMB} -> ${last.rssMB} MB (${round(rssGrowth)}%) => ${memory.verdict}`);
 }
 
+// --- B2 additions: 8 MiB burst, 390x844 phone viewport, 3 concurrent sessions --------------------------------------------
+const BURST_BYTES = 8 * 1024 * 1024;
+/**
+ * Push one 8 MiB burst (BEL to the fake TUI) through the live path and watch the page. The listener's own backlog cap
+ * (runtime.ts) may drop frames mid-burst — that is the documented C7 backpressure; the numbers say how much arrived and
+ * how fast, and the replay check says the ring recovers the tail.
+ */
+const burstRun = async () => {
+  await setPaused(true);
+  await sleep(200);
+  await reset();
+  const started = performance.now();
+  await harness.request({ type: "terminal.input", terminalId: `tui:${sessionId}`, data: "\x07" });
+  const targetB64 = Math.floor((BURST_BYTES * 4) / 3);
+  let bytes = 0;
+  let stable = 0;
+  while (performance.now() - started < 30_000) {
+    await sleep(100);
+    const next = (await page.evaluate("window.__tuiperf.bytes")) as number;
+    if (next === bytes) {
+      if (++stable >= 6) break; // no new output for 600 ms: the burst is through (or the listener dropped the rest)
+    } else {
+      bytes = next;
+      stable = 0;
+    }
+    if (bytes >= targetB64) break;
+  }
+  const ms = performance.now() - started;
+  const p = await perf();
+  const rawBytes = Math.floor((bytes * 3) / 4);
+  // The ring keeps the newest 1 MiB: a reload replays the burst's tail (B lines), proving recovery after any drops.
+  await page.reload({ waitUntil: "load", timeout: 60_000 });
+  const replayTail = await waitFor("(document.querySelector('.xterm-rows')?.textContent || '').includes('BBBB')", 15_000, "replayed burst tail").then(() => true, () => false);
+  await setPaused(false);
+  return {
+    requestedMiB: BURST_BYTES / 2 ** 20,
+    receivedMiB: round(rawBytes / 2 ** 20),
+    deliveredPct: round((rawBytes / BURST_BYTES) * 100),
+    elapsedMs: round(ms),
+    mibPerSecond: round(rawBytes / 2 ** 20 / (ms / 1000)),
+    complete: rawBytes >= BURST_BYTES,
+    longTasks: p.lt.length,
+    longTaskMax: round(Math.max(0, ...p.lt)),
+    replayTailRecovered: replayTail,
+  };
+};
+
+/** 390x844: the phone viewport loads the terminal, paints a frame, and has no horizontal overflow (Q4). */
+const phoneRun = async () => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.reload({ waitUntil: "load", timeout: 60_000 });
+  await waitFor("!!(window.__tuiperf && window.__tuiperf.firstScreenAt >= 0)", 15_000, "phone first screen");
+  const layout = (await page.evaluate(
+    "({ overflow: document.documentElement.scrollWidth - window.innerWidth, view: document.querySelector('[data-testid=\"terminal-view\"]')?.getBoundingClientRect().width ?? -1 })",
+  )) as { overflow: number; view: number };
+  await reset();
+  await sleep(2_000);
+  const p = await perf();
+  const paintById = new Map(p.paint.map((f) => [f.id, f]));
+  const outputToPaint = p.recv.filter((f) => f.text.includes("TICK ")).flatMap((f) => (paintById.has(f.id) ? [paintById.get(f.id)!.t - f.t] : []));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open();
+  await sleep(500);
+  return {
+    viewport: "390x844",
+    horizontalOverflowPx: layout.overflow,
+    terminalWidthPx: round(layout.view),
+    outputToPaintP95: round(pct(outputToPaint, 0.95)),
+    frames: p.recv.filter((f) => f.text.includes("TICK ")).length,
+    longTasks: p.lt.length,
+  };
+};
+
+/** Three TUI Sessions (each its own fake pane and its own page) streaming 24x80 @ 30 fps at once. */
+const concurrentRun = async () => {
+  const extras: { id: string; page: import("@playwright/test").Page }[] = [];
+  for (let i = 0; i < 3; i++) {
+    const created = await harness.request({ type: "tui.create", name: `multi-${i}`, cwd: project });
+    const id = created.result?.session?.id;
+    if (!id) throw new Error(`concurrent tui.create failed: ${JSON.stringify(created)}`);
+    const p = await context.newPage();
+    // Pages of one context share localStorage, and the app restores every persisted tab: each page keeps only its own
+    // session tab, so the 3 pages really run 3 sessions rather than re-mounting each other's terminals.
+    await p.addInitScript(`(() => { try { const id = location.hash.slice(1); if (id) { localStorage.setItem("claude-ui.tabs", JSON.stringify([id])); localStorage.removeItem("claude-ui.split"); } } catch {} })()`);
+    await p.goto(`${base}/#${id}`, { waitUntil: "domcontentloaded", timeout: 60_000 });
+    await p.waitForSelector('[data-testid="terminal-view"] .xterm-rows', { timeout: 60_000 });
+    for (let n = 0; n < 60 && !(await p.evaluate("!!(window.__tuiperf && window.__tuiperf.recv.some((r) => r.text.includes('TICK ')))")); n++) await sleep(100);
+    extras.push({ id, page: p });
+  }
+  const framesOf = async () => (await Promise.all(extras.map((e) => e.page.evaluate("window.__tuiperf.frames") as Promise<number>))).reduce((a, b) => a + b, 0);
+  const rss0 = process.memoryUsage().rss;
+  const f0 = await framesOf();
+  const seconds = 15;
+  await sleep(seconds * 1000);
+  const f1 = await framesOf();
+  const rss1 = process.memoryUsage().rss;
+  const longTasks = (await Promise.all(extras.map((e) => e.page.evaluate("Math.max(0, ...window.__tuiperf.lt)") as Promise<number>))).reduce((a, b) => Math.max(a, b), 0);
+  for (const e of extras) {
+    await e.page.close();
+    await harness.request({ type: "tui.delete", sessionId: e.id });
+  }
+  return {
+    sessions: extras.length,
+    seconds,
+    aggregateFps: round((f1 - f0) / seconds),
+    perSessionFps: round((f1 - f0) / seconds / extras.length),
+    rssGrowthMB: round((rss1 - rss0) / 2 ** 20),
+    longTaskMax: round(longTasks),
+  };
+};
+
+const burst = await burstRun();
+console.log(`burst: ${burst.receivedMiB} MiB of ${burst.requestedMiB} MiB in ${burst.elapsedMs} ms (${burst.mibPerSecond} MiB/s, ${burst.deliveredPct}%), complete ${burst.complete}, replay tail ${burst.replayTailRecovered}`);
+const phone = await phoneRun();
+console.log(`phone 390x844: overflow ${phone.horizontalOverflowPx}px, terminal ${phone.terminalWidthPx}px, output->paint p95 ${phone.outputToPaintP95} ms, ${phone.frames} frames`);
+const concurrent = await concurrentRun();
+console.log(`concurrent: ${concurrent.sessions} sessions, ${concurrent.aggregateFps} fps aggregate (${concurrent.perSessionFps}/session), daemon+wrapper RSS +${concurrent.rssGrowthMB} MB, max long task ${concurrent.longTaskMax} ms`);
+
 const measuredRtt = await rtt();
 const report = {
   label: opt.label,
@@ -508,8 +633,14 @@ const report = {
   },
   browser: { version: browser.version(), executable: installedChromium ?? "playwright default" },
   network: { requestedLatencyMs: opt.latencyMs, measuredRequestRttMs: measuredRtt, harnessInputToEchoMs: harnessEcho, note: "one-way latency in the TCP proxy (Tailscale-class path); the measured request RTT is the figure to compare with 30-50 ms" },
-  loads: { tui: "24x80, 30 fps full-frame redraw (fake-tui.mjs), one session" },
+  loads: {
+    tui: "24x80, 30 fps full-frame redraw (fake-tui.mjs), one session",
+    extras: "one 8 MiB burst; three concurrent 24x80 @ 30 fps sessions; a 390x844 phone viewport",
+  },
+  /** The regression gate's baseline: this committed synthetic harness (there is no pre-M5 session-area baseline). */
+  baseline: "synthetic harness (packages/e2e/perf/tui-budgets.ts); a >10% regression of the session-area p95 against these numbers blocks a merge",
   budgets: { runs, median: summary },
+  extras: { burst, phone, concurrent },
   reconnect: { runs: reconnects, worstFromOfflineMs: round(Math.max(...reconnects.map((r) => r.fromOfflineMs))) },
   replay: { runs: replays, worstAttachToFirstScreenMs: round(Math.max(...replays.map((r) => r.attachToFirstScreenMs))) },
   memory,

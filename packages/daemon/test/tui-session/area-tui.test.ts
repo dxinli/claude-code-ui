@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { ServerMessage } from "@claude-ui/protocol";
 import { describe, expect, it, vi } from "vitest";
 import { createTuiArea, type TuiAreaContext } from "../../src/area-tui.ts";
+import { createTerminalArea } from "../../src/area-terminal.ts";
 import type { Respond } from "../../src/dispatch.ts";
 import { createTuiManager, type TuiManager } from "../../src/tui-session/manager.ts";
 import type { TmuxError, TmuxRunner } from "../../src/tui-session/tmux.ts";
@@ -40,7 +41,7 @@ const setup = (run: TmuxRunner, isRemoving: (cwd: string) => boolean = () => fal
   const conn = { ws: { bufferedAmount: 0 } as never, send: (m: ServerMessage) => sent.push(m), sameHost: true, sameBrowser: true, fromHub: false, nonceFor: () => "" };
   const projects: string[] = [];
   const area = createTuiArea({ allowed: (p) => (p === REAL ? REAL : undefined), isRemoving, tui, addProject: (cwd) => projects.push(cwd) }, conn);
-  const call = async (type: "tui.create" | "tui.attach" | "tui.detach" | "tui.restart" | "tui.transcript" | "tui.rename" | "tui.delete", msg: Record<string, unknown>) => {
+  const call = async (type: "tui.create" | "tui.attach" | "tui.detach" | "tui.restart" | "tui.close" | "tui.transcript" | "tui.rename" | "tui.delete", msg: Record<string, unknown>) => {
     sent.length = 0;
     const r: Respond = {
       reply: (result) => (sent.push({ type: "reply", reqId: "1", result })),
@@ -98,6 +99,16 @@ describe("tui.attach through the area", () => {
     const { call, projects } = setup(async () => ({ status: 127, stdout: "", stderr: "tmux: not found" }));
     expect(await call("tui.create", { name: "n", cwd: REAL })).toMatchObject([{ type: "error", code: "tmux_missing" }]);
     expect(projects).toEqual([]);
+  });
+
+  it("A1 tui.close replies the closed session, answers not_running for an exited one and session_not_found", async () => {
+    const { tui, call } = setup(recording().run);
+    const created = await tui.create({ cwd: REAL, name: "demo" });
+    const sessionId = (created as { session: { id: string } }).session.id;
+    const out = await call("tui.close", { sessionId });
+    expect(out).toMatchObject([{ type: "reply", result: { session: { id: sessionId, tuiState: "exited" } } }]);
+    expect(await call("tui.close", { sessionId })).toMatchObject([{ type: "error", code: "not_running" }]);
+    expect(await call("tui.close", { sessionId: "nope" })).toMatchObject([{ type: "error", code: "session_not_found" }]);
   });
 
   it("tui.restart replies the restarted session, opens its project, and answers the manager's failures", async () => {
@@ -169,5 +180,33 @@ describe("tui.rename and tui.delete through the area (M3)", () => {
     expect(r.calls.some((c) => c.includes("kill-session"))).toBe(true);
     expect(tui.list()).toEqual([]);
     expect(await call("tui.delete", { sessionId })).toMatchObject([{ type: "error", code: "session_not_found" }]);
+  });
+});
+
+describe("the tui: terminal wire codes (A2, DESIGN section 4.2)", () => {
+  const areaFor = (write: () => "unknown_terminal" | "input_backlog" | "write_failed" | undefined, resize = vi.fn()) => {
+    const tui = { terminal: (id: string) => (id === "tui:s1" ? { sessionId: "s1", write, resize } : undefined) } as never;
+    const conn = { ws: { bufferedAmount: 0 } as never, send: () => {}, sameHost: true, sameBrowser: true, fromHub: false, nonceFor: () => "" };
+    return createTerminalArea({ allowed: (p: string) => p, isRemoving: () => false, terminals: {} as never, claudeLoginChanged: () => {}, tui, opts: { claudeBin: "claude" } } as never, conn);
+  };
+  const ask = async (area: ReturnType<typeof createTerminalArea>, type: "terminal.input" | "terminal.resize", msg: Record<string, unknown>) => {
+    const out: { type: string; code?: string }[] = [];
+    const r: Respond = { reply: () => out.push({ type: "reply" }), fail: (code) => out.push({ type: "error", code }) };
+    await (area.handlers[type] as (m: never, r: Respond) => unknown)({ type, reqId: "1", terminalId: "tui:s1", ...msg } as never, r);
+    return out;
+  };
+
+  it("an invalid TUI resize is resize_invalid (not the SDK bad_size)", async () => {
+    const resize = vi.fn();
+    const area = areaFor(() => undefined, resize);
+    expect(await ask(area, "terminal.resize", { cols: 0, rows: 24 })).toMatchObject([{ type: "error", code: "resize_invalid" }]);
+    expect(await ask(area, "terminal.resize", { cols: 80, rows: 24 })).toMatchObject([{ type: "reply" }]);
+    expect(resize).toHaveBeenCalledWith(80, 24);
+  });
+
+  it("a TUI input write failure is pty_write_failed; the queue cap keeps input_backlog", async () => {
+    expect(await ask(areaFor(() => "write_failed"), "terminal.input", { data: "x" })).toMatchObject([{ type: "error", code: "pty_write_failed" }]);
+    expect(await ask(areaFor(() => "unknown_terminal"), "terminal.input", { data: "x" })).toMatchObject([{ type: "error", code: "pty_write_failed" }]);
+    expect(await ask(areaFor(() => "input_backlog"), "terminal.input", { data: "x" })).toMatchObject([{ type: "error", code: "input_backlog" }]);
   });
 });

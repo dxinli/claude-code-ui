@@ -99,6 +99,17 @@ describe("PermissionRequest and the card", () => {
     expect(failed.next.activity).toBe("Bash: x failed");
   });
 
+  it("PermissionDenied resolves the open card as deny and returns to running (A6)", () => {
+    const open = run(initialHookState(), ev("PermissionRequest", { toolName: "Bash", summary: "Bash: rm -rf /tmp/x" })).next;
+    const denied = run(open, ev("PermissionDenied", { toolName: "Bash", summary: "Bash: rm -rf /tmp/x" }));
+    expect(denied.next.live).toBe("running");
+    expect(denied.next.card).toBeUndefined();
+    expect(denied.effect.resolveCard).toEqual({ cardId: "card-1", decision: "deny" });
+    expect(denied.next.activity).toBe("Bash: rm -rf /tmp/x denied");
+    // PostToolUseFailure is never a denial.
+    expect(run(open, ev("PostToolUseFailure", { toolName: "Bash", summary: "Bash: rm -rf /tmp/x" })).effect.resolveCard).toEqual({ cardId: "card-1", decision: "allow" });
+  });
+
   it("a PostToolUse of another tool (or another call of the same tool) leaves the open card alone", () => {
     const open = run(initialHookState(), ev("PermissionRequest", { toolName: "Bash", summary: "Bash: touch /tmp/x" })).next;
     const other = run(open, ev("PostToolUse", { toolName: "Read", summary: "Read: /repo/a.ts" }));

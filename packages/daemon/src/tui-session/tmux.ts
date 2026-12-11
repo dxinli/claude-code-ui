@@ -114,10 +114,6 @@ export function createTmuxAdapter(o: TmuxAdapterOptions) {
         throw e;
       }
     },
-    /** Under the Attach PTY (DESIGN section 6.2): the adapter builds the argv, M0 owns the PTY. */
-    attachSession(name: string): string[] {
-      return ["attach-session", "-t", name];
-    },
     /** The Attach PTY's full argv (the socket/config base + attach-session): handed to node-pty, not run(). */
     attachArgv(name: string): string[] {
       return [...base(), "attach-session", "-t", name];
@@ -134,14 +130,10 @@ export function createTmuxAdapter(o: TmuxAdapterOptions) {
       } catch {}
       writeFileSync(o.configFile ?? "", text, { mode: 0o600 });
     },
-    /** pipe-pane into the FIFO, then RingBuffer (DESIGN section 6.1). */
-    pipePane(name: string, fifo: string): string[] {
-      return ["pipe-pane", "-t", name, "-o", `exec cat > ${quote(fifo)}`];
-    },
     async unpipePane(name: string): Promise<void> {
       await exec(["pipe-pane", "-t", name]);
     },
-    /** pipe-pane into the FIFO, then RingBuffer (DESIGN section 6.1): the words of pipePane, run. */
+    /** pipe-pane into the FIFO, then RingBuffer (DESIGN section 6.1). */
     async runPipePane(name: string, fifo: string): Promise<void> {
       await exec(["pipe-pane", "-t", name, "-o", `exec cat > ${quote(fifo)}`]);
     },
@@ -168,12 +160,12 @@ export function createTmuxAdapter(o: TmuxAdapterOptions) {
     async listSessions(): Promise<string[]> {
       return (await exec(["list-sessions", "-F", "#{session_name}"])).split("\n").map((l) => l.trim()).filter(Boolean);
     },
-    /** The startup reconcile's one round (ADR-0002): list-sessions, then one display-message per `ccui_*` name. A gone name between the
+    /** The startup reconcile's one round (ADR-0002): listSessions, then one display-message per `ccui_*` name. A gone name between the
      *  two calls is no data for that name; a server that is not running is an empty result, not an error. */
     async reconcileProbe(): Promise<ReconcileProbe> {
       let names: string[];
       try {
-        names = (await exec(["list-sessions", "-F", "#{session_name}"])).split("\n").map((l) => l.trim()).filter(Boolean);
+        names = await this.listSessions();
       } catch (e) {
         if ((e as TmuxError).code === "session_not_found") return { names: [], panes: new Map() };
         throw e;

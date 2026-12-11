@@ -4,10 +4,10 @@
 // scheduler is injected so tests run without tmux or a real PTY (C11).
 import { spawn, type IPty } from "node-pty";
 import { writeSync } from "node:fs";
-import { shellEnv } from "../terminals.ts";
+import { flush as flushMaster, shellEnv } from "../terminals.ts";
 import { open, type PtyMaster, stop as stopQueue } from "../terminals.ts";
 import { createFifoSource, type FifoSource } from "./fifo.ts";
-import { MAX_RAW_FRAME_BYTES, TuiRingBuffer } from "./ring-buffer.ts";
+import { MAX_RAW_FRAME_BYTES, splitFrames, TuiRingBuffer } from "./ring-buffer.ts";
 import { tuiLog, tuiWarn } from "../tui-log.ts";
 
 /** Initial Attach PTY size (tui.create carries no size; the first browser resize corrects it, C4). */
@@ -17,7 +17,6 @@ export const TUI_INITIAL_ROWS = 36;
 const MAX_PENDING_INPUT_BYTES = 1024 * 1024;
 /** A listener with more unsent output than this drops frames until its next replay (C7). */
 const LISTENER_BACKLOG_BYTES = 4 * 1024 * 1024;
-const RETRY_MS = 10;
 
 export type TuiRuntimeOptions = {
   sessionId: string;
@@ -66,31 +65,8 @@ export function createTuiRuntime(o: TuiRuntimeOptions): TuiRuntime {
   const makeSource = o.makeSource ?? ((path) => createFifoSource({ path }));
   const schedule = o.schedule ?? ((fn, ms) => setTimeout(fn, ms));
   const master: PtyMaster = { fd: -1, socket: { destroyed: true }, pending: [] };
-
-  /** False when the queue was dropped (master closed or a write error). Same guards as the shell terminal's flush. */
-  const flush = () => {
-    master.retry = undefined;
-    while (master.pending.length) {
-      if (!open(master)) return !(master.pending.length = 0);
-      const chunk = master.pending[0]!;
-      let n: number;
-      try {
-        n = writeMaster(master.fd, chunk);
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== "EAGAIN") return !(master.pending.length = 0);
-        master.retry = schedule(() => flush(), RETRY_MS);
-        return true;
-      }
-      if (n <= 0) {
-        // A write that wrote nothing (or a seam that refuses): retry later, never spin on it.
-        master.retry = schedule(() => flush(), RETRY_MS);
-        return true;
-      }
-      if (n < chunk.length) master.pending[0] = chunk.subarray(n);
-      else master.pending.shift();
-    }
-    return true;
-  };
+  /** The shell terminal's queue/flush (one implementation, C2); this Attach PTY injects its master writer and timer seam. */
+  const flush = () => flushMaster(master, writeMaster, schedule);
   let pty: IPty | undefined;
   let source: FifoSource | undefined;
   let fifoRetried = false;
@@ -100,20 +76,23 @@ export function createTuiRuntime(o: TuiRuntimeOptions): TuiRuntime {
 
   /** The staged FIFO bytes: emitted as frames of at most MAX_RAW_FRAME_BYTES once full (Q5). */
   let staging = Buffer.alloc(0);
+  const sendFrame = (frame: Buffer) => {
+    const data = frame.toString("base64");
+    for (const l of listeners) (l.backlog?.() ?? 0) <= LISTENER_BACKLOG_BYTES && l.onOutput(data);
+  };
   const emit = () => {
     if (!staging.length) return;
     if (staging.length <= MAX_RAW_FRAME_BYTES) {
-      const data = staging.toString("base64");
+      const frame = staging;
       staging = Buffer.alloc(0);
-      for (const l of listeners) (l.backlog?.() ?? 0) <= LISTENER_BACKLOG_BYTES && l.onOutput(data);
-    } else {
-      // A burst larger than one frame: split, and each listener takes what fits its backlog.
-      const frames = staging.subarray(0, MAX_RAW_FRAME_BYTES);
-      staging = staging.subarray(MAX_RAW_FRAME_BYTES);
-      const data = frames.toString("base64");
-      for (const l of listeners) (l.backlog?.() ?? 0) <= LISTENER_BACKLOG_BYTES && l.onOutput(data);
-      emit();
+      sendFrame(frame);
+      return;
     }
+    // A burst larger than one frame: splitFrames cuts at safe boundaries (never inside an escape sequence or a code
+    // point), so every frame stays within the wire's raw cap.
+    const frames = splitFrames(staging, MAX_RAW_FRAME_BYTES);
+    staging = Buffer.alloc(0);
+    for (const frame of frames) sendFrame(frame);
   };
 
   const seedRing = (chunk: Buffer) => {

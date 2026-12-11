@@ -39,3 +39,9 @@
 
 - 上游依赖：`@xterm/xterm ^6.0.0`、`@xterm/addon-fit ^0.11.0`。
 - 合成基准（方向性）：xterm 解析 p50 约 4.2–4.4 ms/24×80 彩色帧、8 MiB 突发约 8 MB/s；ghostty-web 约 16.7 ms/帧（帧同步）、约 2.5 MB/s。
+
+## 结果（2026-12-12，M5 与最终评审）
+
+- **WebGL addon 未能加入**：`@xterm/addon-webgl` 不在 lockfile；针对性的 `npm install --save-exact` 被环境的权限分类器拒绝（brief 固定依赖管理为 `npm ci` 只读）。按 brief 的“无法干净加入就保留 DOM renderer 并记录原因”，保留 **DOM renderer**。
+- **DOM renderer 实测**：24×80 @ 30 fps 负载下会话区 output-to-paint p95 **20.6 ms**（预算 100 ms）；10 分钟 trace 无持续内存增长（详细数据见 `ACCEPTANCE-RESULTS.md` 的 M5 节）。因此这不是可测量的性能损失。
+- **ghostty-web 的 1 天 A/B 未做**：它是可选的观察项（非 MVP 门禁）。未来在真机 GPU/字体/IME 场景再复测；届时必须重新验证 `@anthropic-ai/claude-agent-sdk` / `@pierre/diffs` 的固定版本。

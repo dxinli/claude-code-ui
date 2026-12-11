@@ -106,13 +106,17 @@ export function createConn(app: App): ConnSlice {
     return { error: (void catTick, catalogue.error(src)), onRetry: () => catalogue.retry(src), onConnect: () => app.cmds.openSettingsGroup("engines") };
   };
 
+  /** The mode of a known session (the list row, or the created session's info): one derivation shared by the connection,
+   *  the workspace and the follows. A TUI Session has no SessionView (C1). */
+  const modeOf = (id: string | undefined): "sdk" | "tui" | undefined => (id ? infos[id]?.mode ?? list.find((s) => s.id === id)?.mode : undefined);
+
   // Which sessions this page follows and how (hold, background, resync, paging); `views` mirrors its views. The shell performs the effects of its events.
   const follows = createSessionFollow({
     client: () => client,
     listed: (id) => list.find((s) => s.id === id),
     // The mode known before the list answers (the row a tab was opened with, the created session's info): a TUI
     // Session is never an SDK subscribe.
-    knownMode: (id) => infos[id]?.mode ?? list.find((s) => s.id === id)?.mode,
+    knownMode: modeOf,
     isLocal: (id) => (sideOf.sideOf(list.find((x) => x.id === id)?.cwd ?? infos[id]?.cwd ?? "") ?? LOCAL_SIDE) === LOCAL_SIDE,
     shownAs: (id) => (hashId() === id ? "hash" : app.asides.asides.some((a) => a.id === id) ? "aside" : app.ws.store.get().tabs.includes(id) ? "tab" : undefined),
     hashId: () => hashId(),
@@ -129,10 +133,9 @@ export function createConn(app: App): ConnSlice {
     // A hash page load of a TUI Session can subscribe before the list names it: never forget a row the fresh list
     // still shows as TUI (it has no SDK session, the unknown_session is expected).
     gone: (id) => {
-      const mode = () => infos[id]?.mode ?? list.find((s) => s.id === id)?.mode;
-      if (mode() === "tui") return;
+      if (modeOf(id) === "tui") return;
       void refreshList().then(() => {
-        if (mode() !== "tui") forget(id);
+        if (modeOf(id) !== "tui") forget(id);
       });
     },
     failed: (ids, message) => followFailed(ids, message),
@@ -253,20 +256,12 @@ export function createConn(app: App): ConnSlice {
 
   /** `deleted`: removed on purpose (this or another tab), so no "no longer exists" error. */
   function forget(sessionId: string, deleted = false) {
-    // A TUI Session's state follows its row: a forgotten one leaves no stale tui.state entry.
-    if (tuiStates[sessionId]) {
-      const { [sessionId]: _gone, ...rest } = tuiStates;
-      tuiStates = rest;
-    }
-    // The display-only card and the transcript refetch ticks go with the row too.
-    if (tuiCards[sessionId]) {
-      const { [sessionId]: _card, ...rest } = tuiCards;
-      tuiCards = rest;
-    }
-    if (transcriptTicks[sessionId] !== undefined) {
-      const { [sessionId]: _tick, ...rest } = transcriptTicks;
-      transcriptTicks = rest;
-    }
+    // A TUI Session's state follows its row: a forgotten one leaves no stale tui.state entry. The display-only card and
+    // the transcript refetch ticks go with it too.
+    const drop = <T>(r: Record<string, T>): Record<string, T> => (sessionId in r ? without(r, sessionId) : r);
+    tuiStates = drop(tuiStates);
+    tuiCards = drop(tuiCards);
+    transcriptTicks = drop(transcriptTicks);
     // Gone from the daemon: nothing of it stays in the view cache.
     app.cache.remove(sessionId);
     // An Aside deleted elsewhere (another tab closed it): its popup goes.
@@ -612,6 +607,7 @@ export function createConn(app: App): ConnSlice {
       return listFull;
     },
     forget,
+    modeOf,
     perform,
     globalKey,
     async checkUpdate() {

@@ -160,6 +160,14 @@ export function createActions(app: App): ActionsSlice {
             () => {},
             (e: Error) => e.message !== "disconnected" && setError(e.message),
           );
+      // A1: Close session stops the TUI but keeps the record (exited, restartable); Delete removes the record.
+      if (act === "close")
+        return void client()
+          .request({ type: "tui.close", sessionId })
+          .then(
+            () => setToast(t("tui.closed")),
+            (e: Error) => e.message !== "disconnected" && setError(e.message),
+          );
       if (act === "quick-compact") return void app.asides.requestQuickCompact(sessionId).catch((e: Error) => setError(t("app.prompt.quickCompactFailed", { message: e.message })));
       if (act === "copy-id") return app.ui.copyText(sessionId, "session ID");
       if (act === "close-tab") return void app.ws.close(sessionId);

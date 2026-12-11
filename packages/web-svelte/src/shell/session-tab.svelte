@@ -22,9 +22,11 @@
     /** The SDK view; absent for a TUI Session (its pane is the terminal, C1). */
     v?: SessionView;
     pend: Pending[] | undefined;
+    /** The tab is on screen (a split shows two); defaults to the active tab. */
+    visible?: boolean;
     o?: Partial<ComponentProps<typeof SessionPane>>;
   }
-  let { id, s, v, pend, o = {} }: Props = $props();
+  let { id, s, v, pend, visible, o = {} }: Props = $props();
   const app = useApp();
   // The TUI pane loads once, outside the render: an `{#await import()}` inside the template destroyed the mounted pane
   // (and its xterm) on every switch of the active tab, detaching and re-attaching it — with two tabs open that meant a
@@ -52,7 +54,10 @@
       card={app.conn.tuiCards[s.id]}
       transcriptTick={app.conn.transcriptTicks[s.id] ?? 0}
       active={id === app.ws.activeId}
+      visible={visible ?? id === app.ws.activeId}
+      onUpload={app.send.upload(() => ({ sessionId: s.id }), s.cwd)}
       onCloseTab={() => app.ws.close(s.id)}
+      onCloseSession={() => void app.conn.client?.request({ type: "tui.close", sessionId: s.id }).catch((e: Error) => (app.conn.error = e.message))}
     />
   {/if}
 {:else}

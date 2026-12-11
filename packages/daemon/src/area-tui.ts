@@ -58,6 +58,12 @@ export function createTuiArea(ctx: TuiAreaContext, conn: Connection): Area<TuiTy
     "tui.create": create,
     "tui.attach": attach,
     "tui.restart": restart,
+    /** A1: close a running session but keep its row/record as exited (restartable; the Transcript stays, C5). */
+    "tui.close": async (msg, r) => {
+      const closed = await tui.closeSession(msg.sessionId);
+      if ("code" in closed) return r.fail(closed.code, closed.message);
+      return r.reply(closed);
+    },
     "tui.transcript": async (msg, r) => {
       const result = await tui.transcript(msg.sessionId, {
         ...(msg.before !== undefined && { before: msg.before }),

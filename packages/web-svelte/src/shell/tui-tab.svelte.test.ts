@@ -139,6 +139,15 @@ const openRow = async () => {
 };
 
 describe("a TUI Session in the shell", () => {
+  it("A7 the tab strip carries the TUI mode badge, like the sidebar row", async () => {
+    location.hash = `#${TUI}`;
+    page = renderApp();
+    await frames();
+    const tab = document.querySelector<HTMLElement>(`[data-tab-id="${TUI}"]`);
+    expect(tab).toBeTruthy();
+    expect(tab!.querySelector('[data-testid="mode-badge"]')).toBeTruthy();
+  });
+
   it("opens its tab with the TUI pane, attaches with replay then live output, and is never subscribed", async () => {
     location.hash = `#${TUI}`; // the tab is opened (a page load on its hash, or a click)
     page = renderApp();

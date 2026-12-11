@@ -16,17 +16,17 @@ const URL = `http://127.0.0.1:4399/api/hooks/${SESSION}/${TOKEN}`;
 const dir = () => mkdtempSync(join(tmpdir(), "tui-hooks-settings-"));
 
 describe("settingsJson", () => {
-  it("merges all nine events with the verified transports and timeouts", () => {
+  it("merges all ten events with the verified transports and timeouts", () => {
     const json = settingsJson(URL, { node: NODE, script: SCRIPT });
     const hooks = json.hooks as Record<string, { matcher: string; hooks: Record<string, unknown>[] }[]>;
     expect(Object.keys(hooks).sort()).toEqual(
-      ["PostToolUse", "PostToolUseFailure", "PreToolUse", "PermissionRequest", "SessionEnd", "SessionStart", "Stop", "SubagentStop", "UserPromptSubmit"].sort(),
+      ["PostToolUse", "PostToolUseFailure", "PreToolUse", "PermissionRequest", "PermissionDenied", "SessionEnd", "SessionStart", "Stop", "SubagentStop", "UserPromptSubmit"].sort(),
     );
     const command = (name: string) => hooks[name]![0]!.hooks[0]!;
     for (const name of ["SessionStart", "PreToolUse"]) {
       expect(command(name)).toEqual({ type: "command", command: NODE, args: [SCRIPT, URL], async: true, timeout: 10 });
     }
-    for (const name of ["UserPromptSubmit", "PermissionRequest", "PostToolUse", "PostToolUseFailure", "Stop", "SubagentStop"]) {
+    for (const name of ["UserPromptSubmit", "PermissionRequest", "PermissionDenied", "PostToolUse", "PostToolUseFailure", "Stop", "SubagentStop"]) {
       expect(command(name)).toEqual({ type: "http", url: URL, timeout: 5 });
     }
     expect(command("SessionEnd")).toEqual({ type: "http", url: URL, timeout: 1 });

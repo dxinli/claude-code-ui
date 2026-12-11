@@ -21,6 +21,8 @@
     transcriptOpen?: boolean;
     onToggleTranscript?: () => void;
     onCloseTab: () => void;
+    /** A1: closes the running session (its record stays as exited and restartable), distinct from Delete. */
+    onCloseSession?: () => void;
     /** Restarts the exited session, resuming its reconciled Claude Session ID. */
     onRestart?: () => void;
     /** Starts a new conversation (a new Claude Session ID). */
@@ -28,7 +30,7 @@
     /** A restart request is in flight: the buttons are disabled. */
     restarting?: boolean;
   }
-  let { session, title, state, attached, activity, hooks, error, transcriptOpen = false, onToggleTranscript, onCloseTab, onRestart, onRestartFresh, restarting = false }: Props = $props();
+  let { session, title, state, attached, activity, hooks, error, transcriptOpen = false, onToggleTranscript, onCloseTab, onCloseSession, onRestart, onRestartFresh, restarting = false }: Props = $props();
 </script>
 
 <header class="flex h-12 shrink-0 items-center gap-2 border-b px-4" data-testid="tui-session-header">
@@ -57,8 +59,8 @@
       aria-pressed={transcriptOpen}
       onclick={onToggleTranscript}>{t("tui.transcript")}</button>
   {/if}
-  {#if state === "exited"}
-    <div class="ml-auto flex shrink-0 gap-1">
+  <div class="ml-auto flex shrink-0 items-center gap-1">
+    {#if state === "exited"}
       {#if onRestartFresh}
         <button class="shrink-0 rounded px-2 py-1 text-xs text-muted-foreground hover:bg-muted disabled:opacity-50" data-testid="tui-session-restart-fresh" disabled={restarting} onclick={onRestartFresh}>
           {t("tui.restartFresh")}
@@ -69,9 +71,13 @@
           {restarting ? t("tui.restarting") : t("tui.restart")}
         </button>
       {/if}
-    </div>
-  {/if}
-  <button class="shrink-0 rounded px-2 py-1 text-xs text-muted-foreground hover:bg-muted {state === 'exited' ? '' : 'ml-auto'}" data-testid="tui-session-close" onclick={onCloseTab}>
-    {t("tui.closeTab")}
-  </button>
+    {:else if onCloseSession}
+      <button class="shrink-0 rounded px-2 py-1 text-xs text-muted-foreground hover:bg-muted" data-testid="tui-session-close-session" onclick={onCloseSession}>
+        {t("tui.closeSession")}
+      </button>
+    {/if}
+    <button class="shrink-0 rounded px-2 py-1 text-xs text-muted-foreground hover:bg-muted" data-testid="tui-session-close" onclick={onCloseTab}>
+      {t("tui.closeTab")}
+    </button>
+  </div>
 </header>

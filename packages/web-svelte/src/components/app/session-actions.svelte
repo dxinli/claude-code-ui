@@ -56,6 +56,11 @@
   <Item class={ITEM} onSelect={() => onAction("restart")} data-testid="action-restart">
     {t("sidebar.action.restart")}
   </Item>
+{:else if target.tui}
+  <!-- A1: Close session keeps the record (exited, restartable); Delete below removes it. -->
+  <Item class={ITEM} onSelect={() => onAction("close")} data-testid="action-close-session">
+    {t("sidebar.action.closeSession")}
+  </Item>
 {/if}
 {#if target.coordinator}
   <Separator class="-mx-1 my-1 h-px bg-border" />

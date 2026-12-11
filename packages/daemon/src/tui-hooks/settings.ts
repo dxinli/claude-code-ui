@@ -14,6 +14,7 @@ const COMMAND_EVENTS = ["SessionStart", "PreToolUse"] as const;
 const HTTP_EVENTS: readonly [string, number][] = [
   ["UserPromptSubmit", 5],
   ["PermissionRequest", 5],
+  ["PermissionDenied", 5],
   ["PostToolUse", 5],
   ["PostToolUseFailure", 5],
   ["Stop", 5],

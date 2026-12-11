@@ -29,7 +29,7 @@ export type HookEffect = {
   /** The activity to broadcast; null clears it (undefined = not part of this event). */
   activity?: string | null;
   openCard?: PermissionCard;
-  resolveCard?: { cardId: string; decision: "allow" | "timeout" };
+  resolveCard?: { cardId: string; decision: "allow" | "deny" | "timeout" };
   /** Adopt the hook's authoritative Claude Session ID / transcript path (immediate /clear drift). */
   adopt?: { claudeSessionId: string; transcriptPath?: string };
   /** Reset the title to the cwd's basename (SessionStart source=clear). */
@@ -48,7 +48,7 @@ const same = (a: HookLiveState, b: HookLiveState) => a.live === b.live && a.acti
 const basename = (cwd: string | undefined) => (cwd ? (cwd.split("/").filter(Boolean).pop() ?? cwd) : undefined);
 
 /** Resolve the open card as `decision` (the reducer keeps the rest of the state). */
-const closeCard = (prev: HookLiveState, decision: "allow" | "timeout"): { next: HookLiveState; effect: HookEffect } =>
+const closeCard = (prev: HookLiveState, decision: "allow" | "deny" | "timeout"): { next: HookLiveState; effect: HookEffect } =>
   prev.card ? { next: { ...prev, card: undefined }, effect: { resolveCard: { cardId: prev.card.cardId, decision } } } : { next: prev, effect: {} };
 
 /** Reduce one accepted hook event. `{ next: prev, changed: false }` is a no-op (a late or idempotent event). */
@@ -100,6 +100,16 @@ export function reduce(prev: HookLiveState, ev: TuiHookEvent, ctx: ReduceContext
       const activity = ev.toolName ? `${ev.toolName} needs input` : "needs input";
       const next: HookLiveState = { ...closed.next, live: "needs_input", activity, card };
       return { next, effect: { ...closed.effect, state: "needs_input", activity, openCard: card }, changed: true };
+    }
+
+    case "PermissionDenied": {
+      // The CLI's own answer: the tool was denied (the TUI dialog or a rule). It resolves the display-only card as
+      // `deny` and returns the sidebar to running. PostToolUseFailure is a tool run that failed, never a denial: it is
+      // deliberately not mapped here. If an older CLI never emits PermissionDenied, the card TTL closes it as `timeout`.
+      const closed = closeCard(prev, "deny");
+      const activity = `${ev.summary ?? ev.toolName ?? "tool"} denied`;
+      const next: HookLiveState = { ...closed.next, live: "running", activity };
+      return { next, effect: { ...closed.effect, state: "running", activity }, changed: !same(prev, next) || !!closed.effect.resolveCard };
     }
 
     case "PostToolUse":

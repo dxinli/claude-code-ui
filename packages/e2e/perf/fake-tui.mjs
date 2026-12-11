@@ -29,6 +29,22 @@ function frame(n) {
 let busy = false;
 let ticks = 0;
 let paused = false;
+/** Q2's burst: 8 MiB of full-width lines, emitted in 64 KiB pieces so the stream really drains. */
+const BURST_BYTES = 8 * 1024 * 1024;
+const BURST_LINE = `${"B".repeat(79)}\n`;
+let bursting = false;
+function burst(left = BURST_BYTES) {
+  if (left <= 0) {
+    process.stdout.write("BURST-END\n");
+    bursting = false;
+    return;
+  }
+  const text = BURST_LINE.repeat(Math.max(1, Math.ceil(Math.min(left, 64 * 1024) / BURST_LINE.length)));
+  const ok = process.stdout.write(text);
+  const rest = left - Buffer.byteLength(text);
+  if (ok) setImmediate(() => burst(rest));
+  else process.stdout.once("drain", () => burst(rest));
+}
 // The pane/tmux can close while a timer write is in flight: that is the end of this fake TUI, not a crash.
 process.stdout.on("error", () => process.exit(0));
 /** Write unless the pane is behind: a dropped frame is the same backpressure a real TUI sees. */
@@ -58,6 +74,14 @@ process.stdin.on("data", (chunk) => {
   }
   if (chunk.length === 1 && chunk[0] === 0x19) {
     paused = false;
+    return;
+  }
+  // BEL (0x07): one 8 MiB burst for the harness's Q2 addition (never echoed).
+  if (chunk.length === 1 && chunk[0] === 0x07) {
+    if (!bursting) {
+      bursting = true;
+      burst();
+    }
     return;
   }
   // Direct small write, never dropped and not padded by the 30 fps cadence: key-to-echo is the transport budget. A frame

@@ -987,7 +987,10 @@ export default {
   "tui.mode": "TUI",
   "tui.attached": "Đã kết nối",
   "tui.closeTab": "Đóng tab",
-  "tui.createHint": "Phiên TUI đang khởi động — gõ vào terminal; tin nhắn đầu không được gửi.",
+  "tui.closeSession": "Đóng phiên",
+  "tui.closed": "Đã đóng phiên; Khởi động lại để tiếp tục.",
+  "tui.createHint": "Phiên TUI đang khởi động — gõ vào terminal; tin nhắn đã gõ không được gửi (ảnh đính kèm được gửi dưới dạng đường dẫn tệp).",
+  "tui.imagesDropped": "Không thể đính kèm ảnh; không có gì được gửi.",
   "tui.sessionMode": "Chế độ",
   "tui.newSessionDefault": "TUI",
   // tui-session (M1): restarting an exited session

@@ -17,6 +17,7 @@ export default {
   "sidebar.action.deleteFirst": "Xóa… (dừng trước)",
   "sidebar.action.delete": "Xóa…",
   "sidebar.action.restart": "Khởi động lại",
+  "sidebar.action.closeSession": "Đóng phiên",
   // sidebar.tsx and shared
   "sidebar.actionsFor": "Thao tác cho {name}",
   "sidebar.actions": "Thao tác",

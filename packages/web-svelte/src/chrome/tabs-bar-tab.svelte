@@ -11,6 +11,7 @@
   import type { CleanupMenu, CleanupRule } from "@web/tab-cleanup.ts";
   import { tabMenuSections, type TabCommand } from "@web/tab-menu.ts";
   import { NEW_TAB } from "@web/tabs.ts";
+  import ModeBadge from "@/components/app/mode-badge.svelte";
   import { picked } from "@/components/app/session-actions-picked";
   import Items from "@/components/app/session-actions.svelte";
   import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, ContextMenuTrigger } from "@/components/ui/context-menu";
@@ -181,6 +182,9 @@
             ondblclick={() => session && t.transcript !== false && onAction("rename-inline")}
           >
             <TabLead {s} {t} />
+            {#if t.mode === "tui" && !pinned}
+              <ModeBadge />
+            {/if}
             {#if splitDir && !pinned}
               {#if splitDir === "row"}<Columns2Icon aria-hidden="true" class="size-3 shrink-0 text-muted-foreground" data-testid="tab-split-mark" />{:else}<Rows2Icon aria-hidden="true" class="size-3 shrink-0 text-muted-foreground" data-testid="tab-split-mark" />{/if}
             {/if}
@@ -232,7 +236,19 @@
     {/each}
     {#if session}
       <ContextMenuSeparator class="-mx-1 my-1 h-px bg-border" />
-      <Items kind="context" target={{ title: t.title, archived: !!t.archived, busy: t.state === "running" || t.state === "needs_input", transcript: t.transcript !== false, compactGate: t.compactGate }} onAction={pick} />
+      <Items
+        kind="context"
+        target={{
+          title: t.title,
+          archived: !!t.archived,
+          busy: t.state === "running" || t.state === "needs_input",
+          transcript: t.transcript !== false,
+          compactGate: t.compactGate,
+          // A TUI tab: no SDK items; Restart when exited, Close session while running (A1/R15).
+          tui: t.mode === "tui" ? { exited: t.tuiState === "exited" || t.state === "closed" } : undefined,
+        }}
+        onAction={pick}
+      />
     {/if}
   </ContextMenuContent>
 </ContextMenu>

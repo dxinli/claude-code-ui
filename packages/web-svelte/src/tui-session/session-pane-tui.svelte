@@ -31,12 +31,22 @@
     card?: PermissionCard;
     /** app.conn.transcriptTicks[s.id]: a transcript.changed refetch trigger. */
     transcriptTick?: number;
+    /** The focused split: only the focused pane sends input/resize (C4). */
     active: boolean;
+    /** On screen; defaults to `active`. A split's other pane is visible without being focused (R12). */
+    visible?: boolean;
+    /** Uploads a pasted/dropped file and answers its local path (the pane sends the path into the terminal). */
+    onUpload?: (file: File) => Promise<string>;
     onCloseTab: () => void;
+    /** A1: closes the running session (kept as an exited, restartable record), distinct from Delete. */
+    onCloseSession?: () => void;
   }
-  let { id, s, client, status, tuiState, title, card, transcriptTick = 0, active, onCloseTab }: Props = $props();
+  let { id, s, client, status, tuiState, title, card, transcriptTick = 0, active, visible, onUpload, onCloseTab, onCloseSession }: Props = $props();
   const termId = $derived(s.terminalId || tuiTerminalId(s.id));
   const isPhone = phone();
+  /** A5: an exited session has no runtime; the pane shows the exited header + Restart and never attaches. */
+  const running = $derived(tuiState?.state !== "exited");
+  const onScreen = $derived(visible ?? active);
   let error = $state<string | undefined>();
   let restarting = $state(false);
   /** M2: the read-only transcript panel; on a phone it overlays the terminal. */
@@ -87,6 +97,35 @@
         (e: Error) => e.message !== "disconnected" && (error = e.message),
       );
   };
+  /** A3/R14: a pasted or dropped file is uploaded (the existing upload path), then its LOCAL PATH is typed into the
+   *  terminal input as a Claude Code file reference. The screen is never parsed (C2): the path is the browser's own data. */
+  const attachFiles = async (files: File[]) => {
+    if (!onUpload || !files.length || !running || status !== "connected") return;
+    for (const file of files) {
+      try {
+        const path = await onUpload(file);
+        sendInput(`${path} `);
+      } catch (e) {
+        error = (e as Error).message;
+      }
+    }
+  };
+  const filesOf = (dt: DataTransfer | null) => (dt ? [...dt.files] : []);
+  const onpaste = (e: ClipboardEvent) => {
+    const files = filesOf(e.clipboardData);
+    if (!files.length) return; // a text paste stays xterm's own (bracketed paste)
+    e.preventDefault();
+    void attachFiles(files);
+  };
+  const ondragover = (e: DragEvent) => {
+    if (e.dataTransfer?.types.includes("Files")) e.preventDefault();
+  };
+  const ondrop = (e: DragEvent) => {
+    const files = filesOf(e.dataTransfer);
+    if (!files.length) return;
+    e.preventDefault();
+    void attachFiles(files);
+  };
   // C4 / A7 step 2: one size source per session and one send per 50 ms window; the last size of a storm wins. The
   // view already gates on `active`; the throttle re-checks it at send time and a hidden tab cancels a queued size.
   const resizeThrottle = createResizeThrottle((cols, rows) => {
@@ -123,6 +162,7 @@
   onToggleTranscript={() => (transcriptOpen = !transcriptOpen)}
   {restarting}
   onCloseTab={onCloseTab}
+  onCloseSession={onCloseSession}
   onRestart={() => restart(false)}
   onRestartFresh={() => restart(true)}
 />
@@ -130,13 +170,15 @@
 <PermissionCardView card={card} />
 
 <div class="relative flex min-h-0 flex-1">
-  <div class="flex min-w-0 flex-1 flex-col">
+  <div class="flex min-w-0 flex-1 flex-col" role="presentation" {onpaste} {ondragover} {ondrop}>
     <TerminalView
       {status}
       viewKey={s.id}
       title={s.cwd}
       cwd={s.cwd}
       active={!!active}
+      visible={onScreen}
+      enabled={running}
       focusShell={{ current: true }}
       focusTick={0}
       {reattachTick}
