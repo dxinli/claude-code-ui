@@ -331,7 +331,7 @@ Shrinking a Session in place (Claude Code, OpenCode 1; the Session keeps its id)
 _Avoid_: compact mode, fast compact, digest session
 
 **Cold cache**:
-A Session whose last turn ended longer ago than its account's prompt-cache lifetime (1 hour on a subscription, 5 minutes with an API key): the next prompt rewrites the whole context into the cache. With a large context (over 70 %) the app offers a **Quick compact** in place first (setting Quick compact on a cold cache: Ask, Always, Never).
+A Session whose last turn ended longer ago than its account's prompt-cache lifetime (1 hour on a subscription, 5 minutes with an API key): the next prompt rewrites the whole context into the cache. At any context size the app Quick compacts in place first by default (setting Quick compact on a cold cache: Always, Ask, Never).
 _Avoid_: stale session, expired session
 
 **Permission tier**:

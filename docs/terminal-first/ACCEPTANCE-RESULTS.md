@@ -63,7 +63,7 @@ The session area is the deliberate exception (real terminal, C1); its typography
 ## Rebase rehearsal
 
 - `git fetch upstream`: upstream `main` had advanced by one commit, to `a4784a74` (`GH-1194: Quick compact on a cold cache compacts by default, at any context size`).
-- Local `main` was fast-forwarded to `upstream/main` for this rehearsal. The fork's remote `main` (`origin/main`) already contains the two earlier docs PRs (PR #1 and PR #2) and is not rewritten; the upstream-advance check below is the throwaway rebase, and the integration branch keeps its history.
+- Local `main` is `upstream/main` (ADR-0010). The fork's remote `main` (`origin/main`) is that same commit, so it stays a fast-forward of upstream: the two earlier docs PRs are merged into `feat/terminal-first`, not `main`.
 - A throwaway worktree and branch (`GH-9-rebase-tmp`) was created from `feat/terminal-first`, then `git rebase upstream/main` was run: **29 commits replayed, no conflicts**.
 - On the rebased tree: `npm run typecheck` → **0 errors** (3,344 files checked; 20 warnings in 8 files, none errors); affected tests (`cold-cache`, `settings`, `aside-server`) → **102/102 passed** in 3 files.
 - Equivalence proof: the rebased tree differs from the working branch only by the upstream `GH-1194` commit (the same 9 files, +30/−19 as `git diff 8687905 a4784a74`); the fork's own diff file set (`git diff upstream/main...` name lists) is identical before and after the rebase.
@@ -250,8 +250,8 @@ The existing daemon origin tests (`server.test.ts` › "WebSocket auth and origi
 
 ## Recorded deviations
 
-- **`origin/main` history:** it contains the two earlier docs PRs (the shell-parity evidence and the M4 evidence link), so it differs from `upstream/main` by history. It is intentionally not rewritten. The rebase rehearsal (a throwaway branch from `feat/terminal-first` onto upstream `a4784a74`) replayed 29 commits with no conflicts; typecheck 0 errors and the affected tests 102/102 passed on the rebased tree. See the M4 section above.
+- **`origin/main` history:** it equals `upstream/main` and carries none of the fork's commits; the two earlier docs PRs (the shell-parity evidence and the M4 evidence link) are merged into `feat/terminal-first`. The integration branch was later rebased onto upstream `a4784a74`: 33 commits replayed, no conflicts, the tree was unchanged by the rebase, typecheck 0 errors and the full suite passed (11,150 tests). See the M4 section above.
 - **Real-Claude Cucumber e2e:** not run. The suite needs a live Claude account and is excluded by C11 from automated runs; this review used no signed-in account. The release-style `npm test` suite passed (see the M5 section).
 - **Renderer (ADR-0005):** `@xterm/addon-webgl` could not be added (not in the lockfile; a targeted install was refused by the environment's permission boundary, and only `npm ci` is allowed). The DOM renderer measured output-to-paint p95 **20.6 ms** under 24×80 @ 30 fps. The optional ghostty-web A/B was not run; it is an observation item, not an MVP gate.
 - **Structural follow-up:** `packages/daemon/src/tui-session/manager.ts` remains a single ~1,285-line module. Splitting it (registry/runtime/hooks/cards) is deliberately deferred; the 40+ focused tests above pin its current behaviour.
-- **Deliberate, not changed:** the `@mode` list/filter stays (R15, tested); a TUI create still does not send the typed first prompt (the toast now says the typed message is not sent and attached images are delivered as file paths); `main` keeps the fork's docs-PR history; manager size and WebGL remain follow-ups.
+- **Deliberate, not changed:** the `@mode` list/filter stays (R15, tested); a TUI create still does not send the typed first prompt (the toast now says the typed message is not sent and attached images are delivered as file paths); `main` stays equal to `upstream/main`; manager size and WebGL remain follow-ups.
