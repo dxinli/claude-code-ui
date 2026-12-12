@@ -105,7 +105,9 @@ export function createWs(app: App): WsSlice {
     else if (e.type === "url") e.push ? history.pushState(null, "", e.hash!) : history.replaceState(null, "", e.hash ?? location.pathname + location.search);
     else if (e.type === "tabOpened") requestAnimationFrame(() => app.alerts.tabOpened());
     else if (e.type === "revealDock") (e.area === "side" && (app.panels.bottomMax = false), app.panels.openArea(e.area));
-    else app.conn.error = t("app.main.sessionGone");
+    // Only an effect this module does not know is an error. A TUI Session's show/ensure/background/drop take no SDK
+    // follow, so they reach this point too: they must not report the session as gone (every TUI open did).
+    else if (e.type !== "show" && e.type !== "ensure" && e.type !== "background" && e.type !== "drop") app.conn.error = t("app.main.sessionGone");
   }
 
   /** The UI part of an open: the error line clears and the phone drawer closes (the Focus page starts without a selected request). */

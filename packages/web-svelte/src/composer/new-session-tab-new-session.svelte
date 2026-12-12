@@ -172,7 +172,14 @@
       blocked={creating ? t("app.main.creatingWorktree") : undefined}
       blockedIcon={creating ? spinner : undefined}
       label={t("app.main.firstPrompt")}
-      placeholder={cwd ? t("app.main.askClaudeIn", { engine: ENGINE_NAME[engine], place: worktreeName(cwd, worktrees) ?? projectName(cwd) }) : t("app.main.openProjectToStart")}
+      placeholder={
+        !cwd
+          ? t("app.main.openProjectToStart")
+          : tui
+            ? t("tui.startPlaceholder", { place: worktreeName(cwd, worktrees) ?? projectName(cwd) })
+            : t("app.main.askClaudeIn", { engine: ENGINE_NAME[engine], place: worktreeName(cwd, worktrees) ?? projectName(cwd) })
+      }
+      launcher={tui}
       autoFocus
       disabled={!cwd}
       bind:inputRef

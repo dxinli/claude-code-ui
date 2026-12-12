@@ -139,6 +139,14 @@ const openRow = async () => {
 };
 
 describe("a TUI Session in the shell", () => {
+  it("opening it reports nothing as gone: the SDK follow is skipped for a TUI row, not treated as an unknown effect", async () => {
+    location.hash = `#${TUI}`;
+    page = renderApp();
+    await frames();
+    expect(document.querySelector('[data-testid="tui-session-header"]')).toBeTruthy();
+    expect(page.el.textContent).not.toContain("no longer exists");
+  });
+
   it("A7 the tab strip carries the TUI mode badge, like the sidebar row", async () => {
     location.hash = `#${TUI}`;
     page = renderApp();

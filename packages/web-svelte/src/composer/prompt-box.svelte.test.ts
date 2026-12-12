@@ -54,6 +54,34 @@ const key = (box: HTMLElement, init: KeyboardEventInit) => {
 };
 
 describe("prompt box", () => {
+  it("launcher: Enter on an empty box starts the session, with no model or mode chip and a Start session button", async () => {
+    const onPrompt = vi.fn(async () => {});
+    const { box, byId } = render({ launcher: true, onPrompt });
+    // The chips would promise settings tui.create never passes.
+    expect(byId("session-model")).toBeNull();
+    const button = byId("send") as HTMLButtonElement;
+    expect(button.getAttribute("aria-label")).toBe("Start session");
+    expect(button.disabled).toBe(false);
+    key(box, { key: "Enter" });
+    await tick();
+    expect(onPrompt).toHaveBeenCalledWith("", []);
+  });
+
+  it("launcher: the text typed here goes to the start call, and an SDK box still ignores an empty Enter", async () => {
+    const started = vi.fn(async () => {});
+    const { box } = render({ launcher: true, onPrompt: started });
+    type(box, "write a test");
+    key(box, { key: "Enter" });
+    await tick();
+    expect(started).toHaveBeenCalledWith("write a test", []);
+    expect(document.querySelector('[data-testid="session-model"]')).toBeNull();
+    const sdk = vi.fn(async () => {});
+    const second = render({ onPrompt: sdk });
+    key(second.box, { key: "Enter" });
+    await tick();
+    expect(sdk).not.toHaveBeenCalled();
+  });
+
   it("Enter sends the text and clears the box; a failed prompt goes back with the error", async () => {
     const onPrompt = vi.fn(() => Promise.reject(new Error("no session s1")));
     const { box, byId } = render({ onPrompt });

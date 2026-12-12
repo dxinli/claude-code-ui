@@ -989,7 +989,9 @@ export default {
   "tui.closeTab": "Close tab",
   "tui.closeSession": "Close session",
   "tui.closed": "Session closed; Restart resumes it.",
-  "tui.createHint": "The TUI session is starting — type in the terminal; the typed message is not sent (attached images are delivered as file paths).",
+  "tui.createHint": "The TUI session is starting — your text is in the terminal, not sent; press Enter there to send it (attached images are delivered as file paths).",
+  "tui.startSession": "Start session",
+  "tui.startPlaceholder": "Press Enter to start a TUI session in {place}",
   "tui.imagesDropped": "Could not attach the image(s); nothing was sent.",
   // tui-session (M1): restarting an exited session
   "tui.restart": "Restart",

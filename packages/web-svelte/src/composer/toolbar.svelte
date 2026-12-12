@@ -58,12 +58,14 @@
     sendMode?: SendMode;
     /** Bash mode: the send button queues a shell command (no steer). */
     shell?: boolean;
+    /** TUI launcher (see PromptBox): no model, mode or effort chip (tui.create takes none) and the button is Start session. */
+    launcher?: boolean;
     onStop: () => void;
     /** The focused send button became disabled (stopped or sent from the keyboard, disconnected): focus goes back to the prompt box. */
     onFocusLost: () => void;
   }
 
-  let { models: modelList, modelFooter, caps, model, onModel, effort: effortProp, onEffort, mode, modes, onMode, agent, agentList, onAgent, agentsFailed, onRetryAgents, onAttach, agents, usage, stats, state: sendState, hasInput, onSend, onQueue, sendMode, shell, onStop, onFocusLost }: Props = $props();
+  let { models: modelList, modelFooter, caps, model, onModel, effort: effortProp, onEffort, mode, modes, onMode, agent, agentList, onAgent, agentsFailed, onRetryAgents, onAttach, agents, usage, stats, state: sendState, hasInput, onSend, onQueue, sendMode, shell, launcher = false, onStop, onFocusLost }: Props = $props();
 
   let file: HTMLInputElement | null = $state(null);
   const phone = phoneRune();
@@ -115,6 +117,8 @@
         if (files.length) onAttach(files);
       }}
     />
+    <!-- Launcher (TUI): none of these reach tui.create, so showing them would promise settings the session never gets. -->
+    {#if !launcher}
     {#if phone.current}
       <SettingsChip
         {models}
@@ -142,9 +146,10 @@
       {#if efforts.length > 0}<EffortPicker {efforts} {effort} {onEffort} />{/if}
     {/if}
     {@render agents?.()}
+    {/if}
   </div>
   <div class="flex items-end gap-1 pointer-coarse:gap-2">
     {#if usage}<ContextMeter {usage} {stats} />{/if}
-    <SendButton steering={caps?.steering !== false} state={sendState} {hasInput} {onSend} {onQueue} {sendMode} {shell} {onStop} {onFocusLost} />
+    <SendButton steering={caps?.steering !== false} state={sendState} {hasInput} {onSend} {onQueue} {sendMode} {shell} {launcher} {onStop} {onFocusLost} />
   </div>
 </div>

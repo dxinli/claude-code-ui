@@ -285,6 +285,30 @@ export function createSend(app: App): SendSlice {
    * Creates the session in a known project with the chosen start options and sends its first prompt or runs its first bash
    * mode command. Rejects when the session was not created.
    */
+  /** Types the draft's text into a just-started TUI session and stops there: the user presses Enter in the terminal, so
+   *  nothing is sent on their behalf (R16/C1). The write waits for the pane's first frame (the CLI is drawing its prompt by
+   *  then), and a 1.5 s fallback keeps the text from being lost when no frame arrives. */
+  async function prefillTerminal(sessionId: string, text: string) {
+    const terminalId = tuiTerminalId(sessionId);
+    const send = () => void client().request({ type: "terminal.input", terminalId, data: text }).catch(() => {});
+    await new Promise<void>((resolve) => {
+      let done = false;
+      let stop = () => {};
+      const finish = () => {
+        if (done) return;
+        done = true;
+        stop();
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(finish, 1500);
+      stop = client().onTerminal((m) => {
+        if (m.type === "terminal.output" && m.terminalId === terminalId) finish();
+      });
+    });
+    send();
+  }
+
   /**
    * A3/R14: the new-session draft's images for a TUI Session. There is no `session.prompt` here: each data URL is stored
    * through the existing draft-upload channel, and the returned LOCAL PATH is typed into the terminal input (Claude Code
@@ -303,15 +327,20 @@ export function createSend(app: App): SendSlice {
     }
   }
 
-  /** M0: a TUI Session starts in tmux (the real Claude Code TUI in the browser); the typed first prompt is not sent —
-   *  the user types in the terminal from there on (R16, C1). Its attached images are delivered as paths (A3/R14). */
+  /** M0: a TUI Session starts in tmux (the real Claude Code TUI in the browser). The composer is its launcher: an empty
+   *  submit is a valid start, and typed text is prefilled into the terminal without a newline (the user sends it there).
+   *  Its attached images are delivered as paths (A3/R14). */
   async function createTuiSession(cwd: string, first: FirstMessage) {
     const session = await client().request<{ session: SessionListItem }>({ type: "tui.create", name: baseName(cwd), cwd });
     app.conn.infos = { ...app.conn.infos, [session.session.id]: session.session };
     void app.conn.refreshList();
     app.ws.openUi(session.session.id);
     app.ws.store.dispatch({ type: "created", id: session.session.id });
-    if ("text" in first && first.text) app.ui.setToast(t("tui.createHint"));
+    const text = "text" in first ? first.text : first.command;
+    if (text) {
+      app.ui.setToast(t("tui.createHint"));
+      void prefillTerminal(session.session.id, text);
+    }
     if ("images" in first && first.images.length) void deliverDraftImages(session.session.id, first.images);
     requestAnimationFrame(() => newPrompt?.focus());
   }

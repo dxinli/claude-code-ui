@@ -25,11 +25,13 @@
     onQueue?: () => void;
     sendMode?: SendMode;
     shell?: boolean;
+    /** TUI launcher: the button starts a session, it does not send a prompt. */
+    launcher?: boolean;
     onStop: () => void;
     onFocusLost: () => void;
   }
 
-  let { steering = true, state: sendState, hasInput, onSend, onQueue, sendMode = "steer", shell, onStop, onFocusLost }: Props = $props();
+  let { steering = true, state: sendState, hasInput, onSend, onQueue, sendMode = "steer", shell, launcher = false, onStop, onFocusLost }: Props = $props();
   const engineRef = SessionEngineContext.get();
   const icon = sendIcon();
   let ref: HTMLButtonElement | null = $state(null);
@@ -58,8 +60,10 @@
   const labelKey = $derived<[string, string]>(
     sendState === "disconnected"
       ? [t("app.toolbar.disconnected"), ""]
-      : sendState === "idle"
-        ? [t("app.toolbar.send"), " (Enter)"]
+      : sendState === "idle" && launcher
+        ? [t("tui.startSession"), " (Enter)"]
+        : sendState === "idle"
+          ? [t("app.toolbar.send"), " (Enter)"]
         : [t(sendState === "running" ? "app.toolbar.working" : "app.toolbar.needsInput", { engine, action: steer ? verb : t("app.toolbar.stop") }), steer ? " (Enter)" : " (Esc)"],
   );
   const label = $derived(labelKey[0]);

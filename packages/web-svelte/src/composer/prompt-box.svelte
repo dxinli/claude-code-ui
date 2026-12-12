@@ -110,10 +110,14 @@
     blockedIcon?: Snippet;
     /** The block is a wait the app queues sends through (a /clear running): Enter sends the prompt, the app holds it. */
     queueing?: boolean;
+    /** TUI launcher: the box starts a session instead of sending a prompt. Enter works on an empty box, the model, mode and
+     *  effort chips are hidden (tui.create takes none of them) and the button reads Start session. Text typed here is not
+     *  sent: the app writes it into the terminal after the session starts. */
+    launcher?: boolean;
     inputRef?: HTMLTextAreaElement | null /* bindable: ref -> $bindable element */;
   }
 
-  let { cwd, commands, models, modelFooter, model, onModel, effort, onEffort, mode, modes, caps, onMode, agent, agentList, subagents, onAgent, agentsFailed, onRetryAgents, onUpload, onPrompt, onColdSetting, onQueue, takeBack, onTaken, onBash, onSearch, insert, onInserted, treeRing, draft, draftKey, pasteTag, state: sendState = "idle", onInterrupt, usage, stats, todos, agents, label, placeholder, autoFocus, disabled, blocked, blockedIcon, queueing, inputRef = $bindable(null), onDialog, onAside, onQuickCompact }: Props = $props();
+  let { cwd, commands, models, modelFooter, model, onModel, effort, onEffort, mode, modes, caps, onMode, agent, agentList, subagents, onAgent, agentsFailed, onRetryAgents, onUpload, onPrompt, onColdSetting, onQueue, takeBack, onTaken, onBash, onSearch, insert, onInserted, treeRing, draft, draftKey, pasteTag, state: sendState = "idle", onInterrupt, usage, stats, todos, agents, label, placeholder, autoFocus, disabled, blocked, blockedIcon, queueing, launcher = false, inputRef = $bindable(null), onDialog, onAside, onQuickCompact }: Props = $props();
 
   /** An error whose message the screen already shows elsewhere (the prompt box adds no line for it). */
   type ShownError = Error & { shown?: boolean };
@@ -348,7 +352,8 @@
       bash = false;
       return;
     }
-    if (!body.trim() && !images.length) return;
+    // The launcher creates a session: an empty box is a valid start, nothing is sent.
+    if (!body.trim() && !images.length && !launcher) return;
     // /btw works while the turn runs: before `blocked` and the queue. Images stay in the box (the Aside takes text only).
     const aside = onAside && asideOf(body);
     if (aside !== undefined && onAside) {
@@ -694,7 +699,7 @@
   {/if}
   <!-- React moves focus into an open select menu (no ring); bits-ui keeps it on the trigger inside the box, so an open trigger drops the ring. -->
   <div class="relative flex flex-col rounded-xl border bg-card shadow-sm focus-within:ring-2 focus-within:ring-ring/50 has-[button[aria-expanded=true]]:focus-within:ring-0 {treeOver || treeRing ? 'ring-2 ring-ring' : ''} {lift ? '-mt-11' : ''}" data-testid="prompt-box" data-part="prompt-box">
-    {#if !bash}<MarkdownToolbar bind:input {disabled} />{/if}
+    {#if !bash && !launcher}<MarkdownToolbar bind:input {disabled} />{/if}
     {#if bash}
       <span data-testid="bash-mode" aria-hidden="true" class="pointer-events-none absolute top-4 left-4 font-mono text-sm text-muted-foreground pointer-coarse:text-base">!</span>
     {/if}
@@ -743,7 +748,8 @@
       {usage}
       {stats}
       state={sendState}
-      hasInput={!disabled && !blocked && (!!text.trim() || images.length > 0)}
+      hasInput={!disabled && !blocked && (launcher || !!text.trim() || images.length > 0)}
+      {launcher}
       onSend={() => send()}
       onQueue={onQueue && (() => send(text, "queue"))}
       sendMode={bash && running ? "queue" : sendMode}
