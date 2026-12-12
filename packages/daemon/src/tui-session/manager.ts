@@ -47,6 +47,9 @@ export type TuiManagerOptions = TmuxAdapterOptions & {
   ringBytes?: number;
   /** The transcript seam (tests); default: readdir/stat the projects folder and the CLI holder files. */
   transcript?: TranscriptProbe;
+  /** How long a freshly started pane may report `running` with no prompt of its own before it counts as waiting (default
+   *  10 s; tests shorten it). Only the fallback for a CLI without the Notification hook. */
+  idleAfterMs?: number;
   /** The /clear drift poll interval (default 30 s; tests shorten it). */
   driftMs?: number;
   now?: () => number;
@@ -97,6 +100,9 @@ export type TuiRecord = {
   hooks: "ok" | "degraded" | "unknown";
   /** M2: the timer that marks the channel degraded when no hook arrives while the runtime starts. */
   hookHealthTimer?: NodeJS.Timeout;
+  /** The one-shot that drops a freshly started session to idle when its CLI announced no prompt (fallback for an older
+   *  CLI with no Notification hook): a session sitting at its input line must not spin in the sidebar. */
+  idleTimer?: NodeJS.Timeout;
   /** M2: the 5 s permission card TTL. */
   cardTimer?: NodeJS.Timeout;
   /** M2: the validated transcript path a hook reported (runtime only; /clear changes it). */
@@ -183,6 +189,7 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
   /** The per-session settings folder (inside the daemon's private state dir; never static-served). */
   const hooksDir = o.hooksDir ?? join(o.stateDir, "settings");
   const hookHealthMs = o.hookHealthMs ?? 20_000;
+  const idleAfterMs = o.idleAfterMs ?? 10_000;
   const cardTtlMs = o.cardTtlMs ?? 5_000;
   const reader = o.mainOf ? createTimelineReader({ mainOf: o.mainOf }) : undefined;
   const settingsFileOf = (sessionId: string) => join(hooksDir, `${sessionId}.json`);
@@ -278,6 +285,20 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
     r.hookHealthTimer.unref?.();
   };
 
+  /** A fresh runtime is `running` until proven otherwise. The CLI's Notification hook proves it; an older CLI does not send
+   *  one, so after `idleAfterMs` with no prompt of its own the pane is idle (nothing runs: a session's first turn can only
+   *  start with a UserPromptSubmit, which clears this). */
+  const armIdle = (r: TuiRecord) => {
+    clearTimeout(r.idleTimer);
+    r.idleTimer = setTimeout(() => {
+      if (closed || r.exited || r.live.live !== "running" || r.live.activity !== "started") return;
+      r.live = { ...r.live, live: "idle", activity: undefined };
+      broadcastState(r);
+      tuiLog("state", { session: r.sessionId, state: "idle", previous: "running" });
+    }, idleAfterMs);
+    r.idleTimer.unref?.();
+  };
+
   /** Resolves the open card (if any) and broadcasts its outcome; clears the TTL. */
   const closeCard = (r: TuiRecord, decision: "allow" | "deny" | "timeout", cardId?: string) => {
     clearTimeout(r.cardTimer);
@@ -318,6 +339,14 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
       r.transcriptStamp = undefined;
     }
     return transcriptFile(o.projectsDir, r.cwd, r.claudeSessionId);
+  };
+
+  /** Another record that already holds this Claude conversation, if any. A session's own transcript is its identity:
+   *  adopting or resuming a sibling's id makes two rows show one history (and one title). An exited record still owns the
+   *  conversation it would restart, so it counts too (deleting a session removes the record, which frees the id). */
+  const otherOwner = (claudeSessionId: string, self: TuiRecord): TuiRecord | undefined => {
+    for (const other of records.values()) if (other !== self && other.claudeSessionId === claudeSessionId) return other;
+    return undefined;
   };
 
   /** The first derived title wins over the default folder name only (a user-given name always stays, M3). */
@@ -401,7 +430,9 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
     // record's own project folder and named after that id.
     if (effect.adopt) {
       const id = effect.adopt.claudeSessionId;
-      if (UUID.test(id) && id !== r.claudeSessionId) {
+      const owner = UUID.test(id) ? otherOwner(id, r) : undefined;
+      if (owner) tuiWarn("adopt.refused", { session: r.sessionId, reason: "another session runs that conversation" });
+      if (UUID.test(id) && !owner && id !== r.claudeSessionId) {
         // A title that came from the previous conversation must not stick: the row goes back to its folder name until
         // the new conversation's first prompt names it. A user title (M3) survives the /clear.
         const hadAdoptedTitle = !r.userTitle && (r.titleAdopted || r.name !== defaultName(r.cwd));
@@ -571,6 +602,7 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
     // M2: the transcript baseline, and the no-hook health window (a hookless/orphan pane degrades, never blocks).
     baselineTranscript(rec);
     if (rec.hooks !== "degraded") armHealth(rec);
+    armIdle(rec);
     // The exit poll (DESIGN section 6.3): pane_dead is the signal; unref'd, cleared on exit and close.
     clearInterval(rec.poll);
     rec.poll = setInterval(() => void pollExit(rec), STATE_POLL_MS);
@@ -584,6 +616,7 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
     rec.poll = undefined;
     clearTimeout(rec.hookExitTimer);
     clearTimeout(rec.hookHealthTimer);
+    clearTimeout(rec.idleTimer);
     clearTimeout(rec.transcriptTimer);
     clearTimeout(rec.cardTimer);
     rec.hookExitTimer = rec.hookHealthTimer = rec.transcriptTimer = rec.cardTimer = undefined;
@@ -1121,6 +1154,7 @@ export function createTuiManager(o: TuiManagerOptions): TuiManager {
           fresh,
           createdAt: rec.createdAt,
           held: (id) => transcript.heldByAny(rec.cwd, id),
+          claimed: (id) => !!otherOwner(id, rec),
         })
       : fresh
         ? { claudeSessionId: randomUUID(), resumed: false as const, reason: "fresh" as const }

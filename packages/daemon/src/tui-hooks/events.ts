@@ -11,9 +11,10 @@ export type HookEventKind =
   | "PostToolUseFailure"
   | "Stop"
   | "SubagentStop"
-  | "SessionEnd";
+  | "SessionEnd"
+  | "Notification";
 
-const KINDS = new Set<string>(["SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "PermissionDenied", "PostToolUse", "PostToolUseFailure", "Stop", "SubagentStop", "SessionEnd"]);
+const KINDS = new Set<string>(["SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "PermissionDenied", "PostToolUse", "PostToolUseFailure", "Stop", "SubagentStop", "SessionEnd", "Notification"]);
 
 /** The longest field kept: paths, ids and tool names are far shorter; a hostile payload must not grow the daemon's heap. */
 export const HOOK_FIELD_MAX = 512;
@@ -34,6 +35,8 @@ export type TuiHookEvent = {
   reason?: string;
   /** One-line activity for a tool event ("Bash: echo hi"). */
   summary?: string;
+  /** Notification: `idle_prompt` (the CLI finished and waits for input), `permission_prompt`, an unknown value. */
+  notificationType?: string;
   /** The raw PermissionRequest tool_input (already visible in the TUI). */
   toolInput?: unknown;
 };
@@ -103,6 +106,9 @@ export function parseHook(raw: unknown): TuiHookEvent | undefined {
   if (promptId !== undefined) event.promptId = promptId;
   if (source !== undefined) event.source = source;
   if (reason !== undefined) event.reason = reason;
+  // The Notification hook carries `notification_type` (idle_prompt, permission_prompt, …); an older CLI only has `message`.
+  const notificationType = str(r.notification_type);
+  if (notificationType !== undefined) event.notificationType = notificationType;
   if (toolName !== undefined) event.summary = summarizeTool(toolName, r.tool_input);
   if (kind === "PermissionRequest" && r.tool_input !== undefined) event.toolInput = r.tool_input;
   return event;

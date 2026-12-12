@@ -75,16 +75,22 @@ export async function resumeTarget(o: {
   createdAt: number;
   /** Whether another live CLI holds that conversation; such a transcript is not this pane's (a sibling SDK session). */
   held?: (claudeSessionId: string) => Promise<boolean>;
+  /** Whether another TUI Session of this daemon already runs that conversation. Its transcript is never this pane's, held
+   *  or not: a CLI that keeps no holder file would otherwise hand one session's history to another (the title too). */
+  claimed?: (claudeSessionId: string) => boolean;
   newId?: () => string;
 }): Promise<ResumeTarget> {
   const newId = o.newId ?? randomUUID;
   if (o.fresh) return { claudeSessionId: newId(), resumed: false, reason: "fresh" };
   const candidates = await candidatesFor(o.projectsDir, o.cwd, o.createdAt - 60_000);
   let newest: string | undefined = candidates[0]?.id;
-  if (o.held) {
-    // A transcript another live CLI holds (e.g. an SDK session that just wrote in this folder) is not ours: skip it.
+  if (o.held || o.claimed) {
+    // A transcript another live CLI holds (e.g. an SDK session that just wrote in this folder) is not ours: skip it. So is
+    // one a sibling TUI Session already runs.
     newest = undefined;
-    for (const c of candidates) if (!(await o.held(c.id))) {
+    for (const c of candidates) {
+      if (o.claimed?.(c.id)) continue;
+      if (o.held && (await o.held(c.id))) continue;
       newest = c.id;
       break;
     }

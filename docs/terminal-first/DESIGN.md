@@ -227,7 +227,10 @@ unset PATH; exec "$SHELL" -lic 'cd <cwd> && exec <claude> --session-id <ClaudeSe
 | `PostToolUse` / `PostToolUseFailure` | Activity；工具结果摘要；失败标记 |
 | `Stop` / `SubagentStop` | Activity=idle；turn 结束 |
 | `SessionEnd` | Session 退出；清理状态 |
+| `Notification` | `notification_type=idle_prompt` → `idle`（CLI 停在提示符）；其它类型不改状态 |
 | `SessionEnd` reason `clear`/`resume` | **不退出**：更新 Claude Session ID，等待随后的 `SessionStart`（source `clear`/`resume`） |
+
+一个从未跑过回合的 TUI 会话，只有 `Notification(idle_prompt)` 能说明它在等输入——`Stop` 只在一轮结束后出现，所以缺了它，新建的会话会在侧栏一直显示 running。老版本 CLI 不发这个 hook 时，manager 用 10 s 兜底（`idleAfterMs`）。
 
 M2 的补充（实现事实，不改变上述契约）：
 

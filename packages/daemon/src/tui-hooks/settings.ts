@@ -20,6 +20,8 @@ const HTTP_EVENTS: readonly [string, number][] = [
   ["Stop", 5],
   ["SubagentStop", 5],
   ["SessionEnd", 1],
+  // The CLI's own "waiting for input" notice: a TUI Session that never ran a turn has no other way to become idle.
+  ["Notification", 5],
 ];
 /** The command hook's own timeout when the CLI starts it (it does not wait: async). */
 const COMMAND_TIMEOUT_S = 10;

@@ -137,6 +137,14 @@ export function reduce(prev: HookLiveState, ev: TuiHookEvent, ctx: ReduceContext
       return { next, effect: { state: "idle", activity: "subagent done" }, changed: !same(prev, next) };
     }
 
+    case "Notification": {
+      // `idle_prompt`: the CLI finished and waits for the user's next input. It is the only signal a TUI session that never
+      // ran a turn has of its own idleness (Stop only comes after a turn), and the reason a fresh session used to spin.
+      if (ev.notificationType !== "idle_prompt") return { next: prev, effect: {}, changed: false };
+      if (prev.live === "idle" && prev.activity === undefined) return { next: prev, effect: {}, changed: false };
+      return { next: { ...prev, live: "idle", activity: undefined }, effect: { state: "idle", activity: null }, changed: true };
+    }
+
     case "SessionEnd": {
       if (!isExitReason(ev.reason)) return { next: prev, effect: {}, changed: false };
       const closed = closeCard(prev, "timeout");

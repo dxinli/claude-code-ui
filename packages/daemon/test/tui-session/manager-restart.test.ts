@@ -90,6 +90,24 @@ describe("restart()", () => {
     expect(await s.manager.restart("nope")).toEqual({ code: "session_not_found", message: expect.any(String) });
   });
 
+  it("never resumes a conversation another TUI session already runs, even without a holder file", async () => {
+    const t = tmux();
+    const s = setup({ run: t.run });
+    const OTHER = "22222222-3333-4444-5555-666666666666";
+    // Two rows: this one owns A, the sibling owns B and is the newer transcript.
+    s.seed([meta(), meta({ sessionId: OTHER, claudeSessionId: B, name: "sibling", createdAt: RECENT - 1_000 })]);
+    await s.manager.start();
+    s.transcript(A, 5_000);
+    s.transcript(B); // newest, but the sibling session's own conversation
+    await s.manager.restart(ID);
+    const start = t.calls.find((c) => c.includes("new-session"))!;
+    const script = start[start.length - 1]!;
+    expect(script).not.toContain(B);
+    expect(s.rows().find((r) => r.sessionId === ID)!.claudeSessionId).toBe(A);
+    // The sibling keeps its conversation.
+    expect(s.rows().find((r) => r.sessionId === OTHER)!.claudeSessionId).toBe(B);
+  });
+
   it("refuses a cwd that is gone or outside the roots", async () => {
     const s = setup();
     s.seed([meta({ cwd: join(ROOT, "removed") })]);

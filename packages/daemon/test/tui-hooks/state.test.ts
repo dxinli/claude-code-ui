@@ -134,6 +134,23 @@ describe("PermissionRequest and the card", () => {
   });
 });
 
+describe("Notification", () => {
+  it("idle_prompt makes a session that never ran a turn idle (the fresh pane at its prompt)", () => {
+    const started = run(initialHookState(), ev("SessionStart", { source: "startup" }));
+    expect(started.next.live).toBe("running");
+    const { next, effect } = run(started.next, ev("Notification", { notificationType: "idle_prompt" }));
+    expect(next.live).toBe("idle");
+    expect(next.activity).toBeUndefined();
+    expect(effect.state).toBe("idle");
+  });
+
+  it("another notification type changes nothing, and a running turn stays running", () => {
+    const running = run(run(initialHookState(), ev("UserPromptSubmit")).next, ev("Notification", { notificationType: "permission_prompt" }));
+    expect(running.changed).toBe(false);
+    expect(running.next.live).toBe("running");
+  });
+});
+
 describe("Stop, SubagentStop and SessionEnd", () => {
   it("Stop is idle, clears activity and remembers the prompt for the late-hook guard", () => {
     const prev = run(initialHookState(), ev("PreToolUse", { summary: "Bash: x" })).next;
